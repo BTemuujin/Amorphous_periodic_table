@@ -35,10 +35,21 @@ CREATE TABLE materials (
     paper_title TEXT,
     system_tetrahedral_flag INTEGER NOT NULL DEFAULT 0,
     crystalline_conversion_note TEXT,
+    has_fsdp INTEGER NOT NULL DEFAULT 1,
+    principal_peak_q1_inv_A REAL,
     fsdp_q1_inv_A REAL,
     r1_bond_length_A REAL,
     mean_bond_angle_deg REAL,
     dominant_ring_or_voronoi TEXT,
+    tg_K REAL,
+    tx_K REAL,
+    delta_tx_K REAL,
+    log10_rc_K_per_s REAL,
+    rc_is_direct_measurement INTEGER NOT NULL DEFAULT 0,
+    rc_provenance TEXT,
+    critical_casting_diameter_mm REAL,
+    foundational_theory_doi TEXT,
+    foundational_theory_reference TEXT,
     structural_characterization_json TEXT
 );
 
@@ -86,15 +97,44 @@ def ingest_amorphous_systems_to_sqlite(
             bad = sc.get("bond_angle_distribution") or {}
             ring_vor = sc.get("ring_or_voronoi_distribution") or {}
 
+            has_fsdp = (
+                1
+                if bool(diff_sq.get("has_fsdp", sys_entry["material_class"] != "Metallic Glass"))
+                else 0
+            )
+            q1_val = float(diff_sq["q1_inv_A"]) if "q1_inv_A" in diff_sq else None
+            principal_peak_q1_inv_A = q1_val
+            fsdp_q1_inv_A = q1_val if has_fsdp == 1 else None
+            if sc:
+                sc_clean = dict(sc)
+                diff_sq_clean = dict(diff_sq)
+                diff_sq_clean["has_fsdp"] = bool(has_fsdp)
+                diff_sq_clean["principal_peak_q1_inv_A"] = principal_peak_q1_inv_A
+                diff_sq_clean["fsdp_q1_inv_A"] = fsdp_q1_inv_A
+                sc_clean["diffraction_sq"] = diff_sq_clean
+                sc_json = json.dumps(sc_clean, ensure_ascii=False)
+            else:
+                sc_json = ""
+            critical_casting_diameter_mm = (
+                float(sys_entry["critical_casting_diameter_mm"])
+                if sys_entry.get("critical_casting_diameter_mm") is not None
+                else None
+            )
+
             cur.execute(
                 """
                 INSERT INTO materials (
                     formula, raw_formula, class, synthesis_regime, synthesis_regime_label,
                     verification_method, reference_doi, source_reference, paper_title,
                     system_tetrahedral_flag, crystalline_conversion_note,
-                    fsdp_q1_inv_A, r1_bond_length_A, mean_bond_angle_deg,
-                    dominant_ring_or_voronoi, structural_characterization_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    has_fsdp, principal_peak_q1_inv_A, fsdp_q1_inv_A,
+                    r1_bond_length_A, mean_bond_angle_deg,
+                    dominant_ring_or_voronoi, tg_K, tx_K, delta_tx_K, log10_rc_K_per_s,
+                    rc_is_direct_measurement, rc_provenance,
+                    critical_casting_diameter_mm,
+                    foundational_theory_doi, foundational_theory_reference,
+                    structural_characterization_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     formula,
@@ -108,11 +148,24 @@ def ingest_amorphous_systems_to_sqlite(
                     sys_entry.get("paper_title", ""),
                     int(sys_entry.get("system_tetrahedral_flag", 0)),
                     sys_entry.get("crystalline_conversion_note", ""),
-                    float(diff_sq["q1_inv_A"]) if "q1_inv_A" in diff_sq else None,
+                    has_fsdp,
+                    principal_peak_q1_inv_A,
+                    fsdp_q1_inv_A,
                     float(rdf["r1_A"]) if "r1_A" in rdf else None,
                     float(bad["intra_polyhedral_angle_deg"]) if "intra_polyhedral_angle_deg" in bad else None,
                     ring_vor.get("dominant_motif", ""),
-                    json.dumps(sc, ensure_ascii=False) if sc else "",
+                    float(sys_entry["tg_K"]) if sys_entry.get("tg_K") is not None else None,
+                    float(sys_entry["tx_K"]) if sys_entry.get("tx_K") is not None else None,
+                    float(sys_entry["delta_tx_K"]) if sys_entry.get("delta_tx_K") is not None else None,
+                    float(sys_entry["estimated_log10_rc_K_per_s"])
+                    if sys_entry.get("estimated_log10_rc_K_per_s") is not None
+                    else None,
+                    1 if sys_entry.get("rc_is_direct_measurement") else 0,
+                    sys_entry.get("rc_provenance"),
+                    critical_casting_diameter_mm,
+                    sys_entry.get("foundational_theory_doi", ""),
+                    sys_entry.get("foundational_theory_reference", ""),
+                    sc_json,
                 ),
             )
             material_id = cur.lastrowid

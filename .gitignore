@@ -22,6 +22,12 @@ data/crossref_lookup_cache.json
 data/vpn_fulltext_cache/
 data/vpn_papers/
 
+# Secrets, OS metadata & temporary backup files
+.env
+.env.*
+*.bak
+.DS_Store
+
 # Ignore dotfiles/dot-directories and markdown files except README.md
 .*
 !.gitignore

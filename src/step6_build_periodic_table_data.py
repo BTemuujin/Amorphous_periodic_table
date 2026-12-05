@@ -7,32 +7,38 @@ chemical bonding, crystallography, and physical properties) with the verified
 SQLite database (`amorphous_materials.db`) and statistical attribution analysis
 (`data/statistical_analysis_results.json`).
 
-Assigns each of the 118 elements to a visual fill mode and structural category:
-- `fill_mode = "full"` (49 elements): Elements that make the amorphous phase possible
+Assigns each of the 118 elements to a visual fill mode and structural category
+(78 active amorphous elements = 50 full + 28 half; 40 unreported):
+- `fill_mode = "full"` (50 elements): Elements that make the amorphous phase possible
   by forming the continuous random network (CRN) or icosahedral/polytetrahedral
   cluster backbone:
   1a. Primary Tetrahedral Network Formers (5): Si, Ge, P, B, As
   1b. Bridging Anion Network Formers (7): O, S, Se, N, F, Cl, Br
   2a. Conditional Tetrahedral Intermediates (12): Al, Ga, Zn, Be, C, V, Mo, W, Ti, Sn, In, Cd
-  2b. Oxide / Chalcogenide / Halide Intermediates (13): Te, Sb, Bi, Pb, Fe, Zr, Hf, Nb, Ta, Sc, Tl, Os, Th
-  2c. Metallic Cluster / Host Intermediates (12): Cu, Ni, Co, Pd, Pt, Au, Cr, Mn, Ru, Rh, Re, Ir
+  2b. Oxide / Chalcogenide / Halide Intermediates (11): Te, Sb, Ta, Hf, Bi, Pb, Sc, Tl, Hg, Os, Th
+  2c. Metallic Cluster / Host Intermediates (15): Cu, Ni, Fe, Zr, Co, Pd, Nb, Cr, Mn, Pt, Au, Ru, Rh, Re, Ir
 - `fill_mode = "half"` (28 elements): Elements that are part of reported amorphous
   systems as Network Modifiers, Charge Compensators, or Topological Cages (rendered
   with a diagonal 50/50 split):
   3. Network Modifiers / Participants (28): Li, Na, K, Rb, Cs, Ag, Mg, Ca, Sr, Ba,
      Y, La, Ce, Pr, Nd, Sm, Eu, Gd, Tb, Dy, Ho, Er, Tm, Yb, Lu, U, I, H
-- `fill_mode = "none"` (41 elements): Elements with zero verified inorganic amorphous
+- `fill_mode = "none"` (40 elements): Elements with zero verified inorganic amorphous
   systems in `amorphous_materials.db` (rendered with a white cell background).
 
 Exports `data/amorphous_periodic_table_118.json`.
 """
 
 import json
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any, Dict, List
 
-import re
+from src.amorphous_advantage_data import (
+    get_advantage_payload,
+    get_advantages_for_element,
+)
+from src.step2_parse_normalize import parse_chemical_formula
 from src.step5_generate_report import (
     CRYSTALLINE_TO_AMORPHOUS_CONVERSION_EXAMPLES as CRYSTALLINE_TO_AMORPHOUS_EXAMPLES,
 )
@@ -86,7 +92,7 @@ CATEGORY_VISUAL_META: Dict[str, Dict[str, str]] = {
     },
     "oxide_chalcogenide_intermediate": {
         "category_key": "oxide_chalcogenide_intermediate",
-        "category_label": "Oxide / Chalcogenide / BMG Intermediate",
+        "category_label": "Oxide / Chalcogenide / Halide Intermediate",
         "short_label": "Poly. Interm.",
         "fill_mode": "full",
         "color_hex": "#FDE68A",
@@ -94,9 +100,9 @@ CATEGORY_VISUAL_META: Dict[str, Dict[str, str]] = {
         "text_hex": "#451A03",
         "badge_hex": "#B45309",
         "description": (
-            "Forms pyramidal, disphenoidal, octahedral, or antiprismatic glass polyhedra (TeO4, SbO3, "
-            "BiO6, PbO4, TlSe3/TlSe4, NbO6, TaO6, OsO6, ZrF7/ZrO6, HfO6, FeO6, ThF8/ThF9) and/or "
-            "serves as an early/late transition-metal matrix host in bulk metallic glasses."
+            "Forms pyramidal, disphenoidal, octahedral, or antiprismatic glass polyhedra (TeO4, SbO3/SbSe3, "
+            "BiO6, PbO4, TlSe3/TlSe4, HgS2/HgS4, TaO6, OsO6, HfO6, ScO6, ThF8/ThF9) and/or "
+            "participates as a refractory solute in bulk metallic glasses."
         ),
     },
     "metallic_cluster_intermediate": {
@@ -110,8 +116,8 @@ CATEGORY_VISUAL_META: Dict[str, Dict[str, str]] = {
         "badge_hex": "#C2410C",
         "description": (
             "Stabilizes five-fold symmetric icosahedral <0,0,12,0> (CN=12), polytetrahedral "
-            "Frank-Kasper, and capped trigonal-prismatic clusters in metallic melts that "
-            "frustrate periodic FCC/BCC/HCP crystallization."
+            "Frank-Kasper, and capped trigonal-prismatic clusters in metallic melts (including BMG-dominant "
+            "Zr, Fe, Nb, Cu, Ni, Co, Pd, Pt, Au, Cr, Mn, Ru, Rh, Re, Ir) that frustrate periodic crystallization."
         ),
     },
     "network_modifier": {
@@ -126,8 +132,8 @@ CATEGORY_VISUAL_META: Dict[str, Dict[str, str]] = {
         "description": (
             "Participates in multicomponent amorphous systems by modifying tetrahedral "
             "networks (creating non-bridging anions), charge-compensating [AlO4]-/[BO4]- "
-            "tetrahedra, passivating dangling bonds (H), or providing large-atom topological "
-            "cages in rare-earth/alkaline-earth/actinide glasses."
+            "tetrahedra, passivating dangling bonds (H), or providing BMG Large-Atom "
+            "Frank–Kasper topological cages (CN=14–16) in rare-earth/alkaline-earth/actinide glasses."
         ),
     },
     "unreported": {
@@ -149,28 +155,132 @@ CATEGORY_VISUAL_META: Dict[str, Dict[str, str]] = {
 }
 
 
+_VALID_IUPAC_ELEMENTS: frozenset[str] = frozenset(
+    {
+        "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
+        "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar", "K", "Ca",
+        "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
+        "Ga", "Ge", "As", "Se", "Br", "Kr", "Rb", "Sr", "Y", "Zr",
+        "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn",
+        "Sb", "Te", "I", "Xe", "Cs", "Ba", "La", "Ce", "Pr", "Nd",
+        "Pm", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb",
+        "Lu", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg",
+        "Tl", "Pb", "Bi", "Po", "At", "Rn", "Fr", "Ra", "Ac", "Th",
+        "Pa", "U", "Np", "Pu", "Am", "Cm", "Bk", "Cf", "Es", "Fm",
+        "Md", "No", "Lr", "Rf", "Db", "Sg", "Bh", "Hs", "Mt", "Ds",
+        "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og",
+    }
+)
+_NON_FORMULA_PAREN_RE = re.compile(r"\([^()]*\s[^()]*\)|\(a-[A-Z-]+\)")
+_STRICT_FORMULA_TOKEN_RE = re.compile(
+    r"^(?:(?:\d+(?:\.\d+)?)?(?:[A-Z][a-z]?\d*(?:\.\d+)?|\((?:[A-Z][a-z]?\d*(?:\.\d+)?)+\)\d*(?:\.\d+)?)+)"
+    r"(?:-(?:\d+(?:\.\d+)?)?(?:[A-Z][a-z]?\d*(?:\.\d+)?|\((?:[A-Z][a-z]?\d*(?:\.\d+)?)+\)\d*(?:\.\d+)?)+)*$"
+)
+_ELEM_SYMBOL_SCAN_RE = re.compile(r"[A-Z][a-z]?")
+
+
+def _pick_real_ligand(
+    symbol: str,
+    preferred: List[str],
+    top_partners: List[str] | None,
+    partner_counts: Dict[str, int] | None = None,
+) -> str:
+    """Return the first preferred major ligand in `top_partners`, weighted by co-occurrence counts."""
+    partners = list(top_partners or [])
+    counts: Dict[str, int] = dict(partner_counts or {})
+    if not counts and partners:
+        counts = {p: len(partners) - idx for idx, p in enumerate(partners)}
+
+    valid = [c for c in preferred if c in counts and counts[c] > 0 and c != symbol]
+    if valid:
+        max_cnt = max(counts[c] for c in valid)
+        major = [c for c in valid if counts[c] >= 0.75 * max_cnt]
+        return major[0]
+
+    fallback_partners = [p for p in partners if p != symbol]
+    if not fallback_partners and counts:
+        fallback_partners = [p for p, cnt in counts.items() if cnt > 0 and p != symbol]
+    if fallback_partners:
+        return max(fallback_partners, key=lambda p: counts.get(p, 0))
+    return symbol
+
+
+def _extract_conversion_example_elements(
+    ex: Dict[str, str],
+    valid_elements: frozenset[str] | set[str] | None = None,
+) -> set[str]:
+    """Parse chemical formula tokens strictly from `ex['amorphous_system']`."""
+    raw_sys = ex.get("amorphous_system", "")
+    valid_set = valid_elements if valid_elements is not None else _VALID_IUPAC_ELEMENTS
+    # Strip general non-formula parentheticals (prose with spaces or all-caps/hyphen a-ACRONYM tags)
+    cleaned = _NON_FORMULA_PAREN_RE.sub("", raw_sys)
+    elements: set[str] = set()
+    for raw_tok in re.split(r"[,/&\s]+", cleaned):
+        tok = raw_tok.strip()
+        if not tok:
+            continue
+        if tok.startswith("(") and tok.endswith(")"):
+            tok = tok[1:-1].strip()
+        if tok.startswith("a-"):
+            tok = tok[2:].strip()
+        if not tok or not _STRICT_FORMULA_TOKEN_RE.fullmatch(tok):
+            continue
+        # Ensure zero unrecognized alphabetic characters and every symbol is a valid IUPAC element
+        leftover_alpha = re.sub(r"[0-9.()\-]+", "", _ELEM_SYMBOL_SCAN_RE.sub("", tok))
+        if leftover_alpha:
+            continue
+        scanned_syms = _ELEM_SYMBOL_SCAN_RE.findall(tok)
+        if not scanned_syms or not all(s in valid_set for s in scanned_syms):
+            continue
+        try:
+            parsed = parse_chemical_formula(tok)
+            if not parsed or not set(parsed.keys()).issubset(valid_set):
+                continue
+            elements.update(parsed.keys())
+        except ValueError:
+            continue
+    return elements
+
+
 def determine_coordination_3d_motif(
     symbol: str,
     category_key: str,
     tet_count: int,
     crystal_system: str,
+    class_breakdown: Dict[str, int] | None = None,
+    top_partners: List[str] | None = None,
+    partner_counts: Dict[str, int] | None = None,
 ) -> Dict[str, Any]:
     """Return a structured 3D coordination motif specification for the WebGL viewer."""
+    partner_list = list(top_partners or [])
+
     if category_key == "primary_tetrahedral_former":
         if symbol in {"B", "As"}:
+            ligand = _pick_real_ligand(
+                symbol,
+                ["O", "S", "N", "Fe", "Si"] if symbol == "B" else ["Se", "S", "O", "Ge"],
+                partner_list,
+                partner_counts,
+            )
             return {
                 "motif_id": "mixed_trigonal_tetrahedral",
-                "title": f"{symbol}O3 / {symbol}O4 Mixed Polyhedral & Tetrahedral Network",
+                "title": f"{symbol}{ligand}3 / {symbol}{ligand}4 Mixed Polyhedral & Tetrahedral Network",
                 "coordination_number": "CN = 3 & 4",
                 "short_cn_label": "CN=3,4",
                 "bond_angle": "120.0° (trigonal) / 109.5° (tetrahedral)",
                 "central_symbol": symbol,
-                "ligand_symbol": "O" if symbol == "B" else "Se",
+                "ligand_symbol": ligand,
                 "geometry_summary": (
                     f"{symbol} bridges planar/pyramidal 3-coordinate units ({symbol}X3) and "
                     f"4-coordinate tetrahedra ({symbol}X4), plus M9{symbol} trigonal prisms in BMGs."
                 ),
             }
+        ligand = _pick_real_ligand(
+            symbol,
+            ["O", "N", "C", "S"] if symbol in {"Si", "P"} else ["Se", "S", "O", "Te"],
+            partner_list,
+            partner_counts,
+        )
         return {
             "motif_id": "corner_sharing_tetrahedra",
             "title": f"Corner-Sharing {symbol}X4 Continuous Random Network (CRN)",
@@ -178,7 +288,7 @@ def determine_coordination_3d_motif(
             "short_cn_label": "CN=4",
             "bond_angle": "109.47° intra-tetrahedral; 130°–150° inter-tetrahedral",
             "central_symbol": symbol,
-            "ligand_symbol": "O" if symbol in {"Si", "P"} else "Se",
+            "ligand_symbol": ligand,
             "geometry_summary": (
                 f"Zachariasen-Phillips-Thorpe corner-sharing {symbol}X4 tetrahedra (z=4) "
                 "linked by flexible 2-coordinate bridging anions with rotational disorder."
@@ -187,20 +297,50 @@ def determine_coordination_3d_motif(
 
     if category_key == "bridging_anion_former":
         if symbol == "N":
+            ligand = _pick_real_ligand(
+                "N", ["Si", "B", "Al", "Ga", "C"], partner_list, partner_counts
+            )
             return {
                 "motif_id": "trigonal_bridging_anion",
-                "title": "3-Coordinate N(Si)3 Cross-Linking Nitride Bridge",
+                "title": f"3-Coordinate N({ligand})3 Cross-Linking Nitride Bridge",
                 "coordination_number": "CN = 3 (Trigonal Planar)",
                 "short_cn_label": "CN=3",
                 "bond_angle": "~120.0° Si–N–Si",
                 "central_symbol": "N",
-                "ligand_symbol": "Si",
+                "ligand_symbol": ligand,
                 "geometry_summary": (
                     "Triply bridging nitrogen links three SiN4/BN3 polyhedra, increasing "
                     "topological cross-link density and raising Tg above 1200 K."
                 ),
             }
-        cation = "Si" if symbol == "O" else ("Ge" if symbol in {"S", "Se"} else ("Be" if symbol == "F" else "Zn"))
+        if symbol == "F":
+            cation = _pick_real_ligand(
+                "F", ["Al", "Zr", "Be", "Th"], partner_list, partner_counts
+            )
+            return {
+                "motif_id": "bridging_anion_dimer",
+                "title": f"Flexible Bridging -F- Halide Linkage ({cation}–F–{cation})",
+                "coordination_number": "CN = 2 (Angular Halide Bridge)",
+                "short_cn_label": "CN=2",
+                "bond_angle": "135°–165° M–F–M (bridging fluoride polyhedra)",
+                "central_symbol": "F",
+                "ligand_symbol": cation,
+                "geometry_summary": (
+                    "Bridging 2-coordinate F⁻ anions cross-linking AlF6 octahedra, "
+                    "ZrF7–ZrF8 / ThF8–ThF9 polyhedra, and BeF4 tetrahedra across heavy-metal "
+                    "fluoride, fluoroaluminate, and fluoroberyllate glasses."
+                ),
+            }
+        pref_cations = (
+            ["Si", "Al", "B", "P"]
+            if symbol == "O"
+            else (
+                ["Ge", "P", "B", "As", "Si"]
+                if symbol == "S"
+                else (["Ge", "As", "Sb", "Ga"] if symbol == "Se" else ["Zn", "Be"])
+            )
+        )
+        cation = _pick_real_ligand(symbol, pref_cations, partner_list, partner_counts)
         return {
             "motif_id": "bridging_anion_dimer",
             "title": f"Flexible Bridging -{symbol}- Anion Linkage ({cation}–{symbol}–{cation})",
@@ -216,63 +356,178 @@ def determine_coordination_3d_motif(
         }
 
     if category_key == "conditional_tetrahedral_intermediate":
-        ligand = (
-            "F" if symbol == "Be"
-            else ("Cl" if symbol == "Zn"
-                  else ("C" if symbol == "C"
-                        else ("As" if symbol in {"Cd", "Sn"}
-                              else ("P" if symbol == "In" else "O"))))
-        )
+        if symbol == "C":
+            ligand = "C"
+        else:
+            pref = (
+                ["F", "O"]
+                if symbol == "Be"
+                else (
+                    ["O", "Cl", "Br", "As"]
+                    if symbol == "Zn"
+                    else (
+                        ["P", "As", "O"]
+                        if symbol == "Cd"
+                        else (
+                            ["As"]
+                            if symbol == "Sn"
+                            else (["Se", "P", "Te"] if symbol == "In" else ["O", "S", "Se", "N"])
+                        )
+                    )
+                )
+            )
+            ligand = _pick_real_ligand(symbol, pref, partner_list, partner_counts)
         return {
             "motif_id": "conditional_tetrahedron",
-            "title": f"Conditional Tetrahedral {symbol}{ligand}4 Network Unit",
+            "title": (
+                f"Conditional Tetrahedral {symbol}X4 Network Unit (e.g., {symbol}{ligand}4)"
+                if symbol != "C"
+                else "Tetrahedral sp3 Carbon Network Unit (C–C4)"
+            ),
             "coordination_number": "CN = 4 (Tetrahedral)",
             "short_cn_label": "CN=4",
             "bond_angle": "109.5° ± 6° (charge-compensated / covalent tetrahedron)",
             "central_symbol": symbol,
             "ligand_symbol": ligand,
             "geometry_summary": (
-                f"{symbol} enters the 4-coordinate tetrahedral network backbone ({symbol}{ligand}4) "
-                f"across {tet_count} verified non-metallic glass systems."
+                f"{symbol} enters 4-coordinate tetrahedral network sites (e.g., {symbol}{ligand}4) "
+                f"across {tet_count} verified non-metallic amorphous systems."
             ),
         }
 
     if category_key == "oxide_chalcogenide_intermediate":
-        ligand = "Se" if symbol == "Tl" else ("F" if symbol == "Th" else "O")
-        title_str = (
-            "Distorted TlSe3 / TlSe4 Lone-Pair Pyramidal Intermediate"
-            if symbol == "Tl"
-            else (
-                "High-Coordination ThF8 / ThF9 Actinide Fluoride Polyhedron"
-                if symbol == "Th"
-                else f"Distorted {symbol}O6 / {symbol}O4 Intermediate Glass Polyhedron"
-            )
+        if symbol == "Hg":
+            ligand = _pick_real_ligand("Hg", ["S", "Se", "Te"], partner_list, partner_counts)
+            return {
+                "motif_id": "octahedral_polyhedral_intermediate",
+                "title": "Linear HgS2 / Tetrahedral HgS4 Chalcogenide Intermediate",
+                "coordination_number": "CN = 2 & 4 (Linear / Tetrahedral)",
+                "short_cn_label": "CN=2,4",
+                "bond_angle": "180° S–Hg–S / 109.5° HgS4",
+                "central_symbol": "Hg",
+                "ligand_symbol": ligand,
+                "geometry_summary": (
+                    "Mercury bridges linear 2-coordinate HgS2 chains and 4-coordinate HgS4 "
+                    "units cross-linked by GeS4 tetrahedra in HgS–GeS2 chalcogenide glasses."
+                ),
+            }
+        if symbol == "Os":
+            ligand = _pick_real_ligand("Os", ["O"], partner_list, partner_counts)
+            return {
+                "motif_id": "octahedral_polyhedral_intermediate",
+                "title": "Corner- & Edge-Sharing OsO6 Octahedral Framework (a-OsO2)",
+                "coordination_number": "CN = 6 (Octahedral)",
+                "short_cn_label": "CN=6",
+                "bond_angle": "90° / 180° distorted OsO6 octahedral angles",
+                "central_symbol": "Os",
+                "ligand_symbol": ligand,
+                "geometry_summary": (
+                    "Disordered corner- and edge-sharing OsO6 octahedra forming a continuous "
+                    "amorphous transition-metal oxide framework in vapor-deposited a-OsO2 films."
+                ),
+            }
+        if symbol == "Sb":
+            ligand = _pick_real_ligand("Sb", ["Se", "Te", "S", "O"], partner_list, partner_counts)
+            return {
+                "motif_id": "octahedral_polyhedral_intermediate",
+                "title": "Pyramidal SbSe3 / Peierls-Distorted SbTe6 Chalcogenide & Oxide Polyhedra",
+                "coordination_number": "CN = 3–6 (Lone-Pair Pyramidal / Distorted Octahedral)",
+                "short_cn_label": "CN=3–6",
+                "bond_angle": "92°–98° pyramidal / ~90° & 170° Peierls-distorted",
+                "central_symbol": "Sb",
+                "ligand_symbol": ligand,
+                "geometry_summary": (
+                    f"Stereoactive 5s2 lone-pair pyramidal {symbol}{ligand}3 units and Peierls-distorted "
+                    "octahedral chalcogenide/oxide polyhedra cross-linked by Ge/As/B network formers."
+                ),
+            }
+        if symbol == "Tl":
+            ligand = _pick_real_ligand("Tl", ["Se", "S", "Te", "O"], partner_list, partner_counts)
+            return {
+                "motif_id": "octahedral_polyhedral_intermediate",
+                "title": "Distorted TlSe3 / TlSe4 Lone-Pair Pyramidal Intermediate",
+                "coordination_number": "CN = 3–4 (Lone-Pair Pyramidal)",
+                "short_cn_label": "CN=3–4",
+                "bond_angle": "92°–102° lone-pair pyramidal angles",
+                "central_symbol": "Tl",
+                "ligand_symbol": ligand,
+                "geometry_summary": (
+                    f"Stereoactive ns2 lone-pair Tl pyramidal/disphenoidal "
+                    f"Tl{ligand}3–Tl{ligand}4 polyhedra cross-linked by network formers."
+                ),
+            }
+        if symbol == "Th":
+            ligand = _pick_real_ligand("Th", ["F", "O"], partner_list, partner_counts)
+            return {
+                "motif_id": "octahedral_polyhedral_intermediate",
+                "title": "High-Coordination ThF8 / ThF9 Actinide Fluoride Polyhedron",
+                "coordination_number": "CN = 8–9 (Square Antiprismatic)",
+                "short_cn_label": "CN=8–9",
+                "bond_angle": "72°–142° ThF8–ThF9 square-antiprismatic angles",
+                "central_symbol": "Th",
+                "ligand_symbol": ligand,
+                "geometry_summary": (
+                    "High-field-strength actinide ThF8–ThF9 square-antiprismatic polyhedra "
+                    "cross-linked by fluoride/oxide network formers."
+                ),
+            }
+        ligand = _pick_real_ligand(symbol, ["O", "Se", "S", "F", "B"], partner_list, partner_counts)
+        if symbol in {"Te", "Pb"}:
+            return {
+                "motif_id": "octahedral_polyhedral_intermediate",
+                "title": f"Lone-Pair {symbol}{ligand}4 / {symbol}{ligand}3 Disphenoidal & Pyramidal Polyhedron",
+                "coordination_number": "CN = 3–4 (Lone-Pair Disphenoidal / Pyramidal)",
+                "short_cn_label": "CN=3–4",
+                "bond_angle": "90°–102° / ~170° lone-pair disphenoidal / pyramidal angles",
+                "central_symbol": symbol,
+                "ligand_symbol": ligand,
+                "geometry_summary": (
+                    f"Stereoactive ns2 lone-pair {symbol} pyramidal/disphenoidal "
+                    f"{symbol}{ligand}3–{symbol}{ligand}4 polyhedra cross-linked by corner-sharing network formers."
+                ),
+            }
+        if symbol == "Bi":
+            return {
+                "motif_id": "octahedral_polyhedral_intermediate",
+                "title": f"Distorted Bi{ligand}6 / Bi{ligand}3 Lone-Pair Intermediate Polyhedron",
+                "coordination_number": "CN = 3–6 (Lone-Pair Pyramidal / Distorted Octahedral)",
+                "short_cn_label": "CN=3–6",
+                "bond_angle": "90°–100° pyramidal / ~170° distorted octahedral angles",
+                "central_symbol": "Bi",
+                "ligand_symbol": ligand,
+                "geometry_summary": (
+                    f"Stereoactive 6s2 lone-pair Bi pyramidal Bi{ligand}3 and distorted octahedral Bi{ligand}6 "
+                    "polyhedra cross-linked by network formers, or forming disordered monatomic metallic packing "
+                    "in cryogenically vapor-quenched a-Bi thin films."
+                ),
+            }
+        mg_cnt_2b = int((class_breakdown or {}).get("Metallic Glass", 0))
+        mg_clause = (
+            ", or forming polytetrahedral BMG clusters/cages in multicomponent metallic glasses"
+            if mg_cnt_2b > 0
+            else ""
         )
-        cn_str = (
-            "CN = 3–4 (Lone-Pair Pyramidal)"
-            if symbol == "Tl"
-            else (
-                "CN = 8–9 (Square Antiprismatic)"
-                if symbol == "Th"
-                else "CN = 4–7 (Octahedral / Disphenoidal)"
-            )
-        )
-        short_cn = "CN=3–4" if symbol == "Tl" else ("CN=8–9" if symbol == "Th" else "CN=4–7")
         return {
             "motif_id": "octahedral_polyhedral_intermediate",
-            "title": title_str,
-            "coordination_number": cn_str,
-            "short_cn_label": short_cn,
-            "bond_angle": "90° / 180° distorted polyhedral angles",
+            "title": f"High-Field-Strength {symbol}{ligand}6–{symbol}{ligand}8 Intermediate Polyhedron",
+            "coordination_number": "CN = 6–8 (Octahedral / High-Coordination Polyhedral)",
+            "short_cn_label": "CN=6–8",
+            "bond_angle": "85°–95° / ~175° distorted octahedral / polyhedral angles",
             "central_symbol": symbol,
             "ligand_symbol": ligand,
             "geometry_summary": (
-                f"High-field-strength or lone-pair {symbol} polyhedra cross-linked by "
-                "corner-sharing network formers (or forming polytetrahedral BMG cages)."
+                f"High-field-strength {symbol}{ligand}6–{symbol}{ligand}8 polyhedra "
+                f"cross-linked by corner-sharing network formers{mg_clause}."
             ),
         }
 
     if category_key == "metallic_cluster_intermediate":
+        ligand = _pick_real_ligand(
+            symbol,
+            ["Zr", "Cu", "B", "P", "Ni", "Si", "Ta", "Al", "Fe", "C"],
+            partner_list,
+            partner_counts,
+        )
         return {
             "motif_id": "icosahedral_cluster_cn12",
             "title": f"{symbol}-Centered <0,0,12,0> Icosahedral Metallic Glass Cluster",
@@ -280,28 +535,99 @@ def determine_coordination_3d_motif(
             "short_cn_label": "CN=12",
             "bond_angle": "63.43° / 116.57° (5-fold rotational symmetry)",
             "central_symbol": symbol,
-            "ligand_symbol": "Zr" if symbol in {"Cu", "Ni", "Co", "Pd", "Pt", "Au"} else "B",
+            "ligand_symbol": ligand,
             "geometry_summary": (
-                f"13-atom icosahedral short-range order centered on {symbol}; five-fold "
+                f"13-atom icosahedral short-range order centered on {symbol} (paired with {ligand}); five-fold "
                 "local symmetry cannot tile 3D Euclidean space periodically, frustrating crystallization."
             ),
         }
 
     if category_key == "network_modifier":
         if symbol == "H":
+            ligand = _pick_real_ligand("H", ["Si", "O"], partner_list, partner_counts)
             return {
                 "motif_id": "hydrogen_passivated_tetrahedron",
-                "title": "Monovalent Si–H Dangling-Bond Terminator in a-Si:H",
-                "coordination_number": "CN = 1 (Terminal Passivator)",
-                "short_cn_label": "CN=1",
-                "bond_angle": "109.5° H–Si–Si",
+                "title": "Si–H Terminator (a-Si:H) & Tetrahedral O–H···O Bridge (a-H2O)",
+                "coordination_number": "CN = 1–2 (Terminal Passivator / H-Bond Bridge)",
+                "short_cn_label": "CN=1–2",
+                "bond_angle": "109.5° H–Si–Si / ~175° O–H···O",
                 "central_symbol": "H",
-                "ligand_symbol": "Si",
+                "ligand_symbol": ligand,
                 "geometry_summary": (
-                    "Terminal Si–H bond relieves overconstrained 4-fold a-Si random networks "
-                    "and eliminates mid-gap dangling-bond electronic defects."
+                    "Monovalent Si–H termination relieves overconstrained 4-fold a-Si:H random "
+                    "networks and eliminates mid-gap dangling bonds, while 2-coordinate hydrogen-bonded "
+                    "tetrahedral O–H···O bridges link disordered water molecules in amorphous solid water (a-H2O)."
                 ),
             }
+        if symbol == "I":
+            ligand = _pick_real_ligand(
+                "I", ["Ag", "Cu", "Te", "As", "Se"], partner_list, partner_counts
+            )
+            return {
+                "motif_id": "bridging_anion_dimer",
+                "title": f"Polarizable I⁻ Superionic / Chalcohalide Subnetwork ({ligand}–I Coordination)",
+                "coordination_number": "CN = 1–4 (Terminal Chalcohalide / Superionic AgI Cage)",
+                "short_cn_label": "CN=1–4",
+                "bond_angle": "105°–120° disordered Ag–I / terminal M–I",
+                "central_symbol": "I",
+                "ligand_symbol": ligand,
+                "geometry_summary": (
+                    f"Large polarizable iodide anion (I⁻) forms mobile superionic {ligand}–I coordination "
+                    "cages in AgI–AgPO3 / CuI–Cu2O–MoO3 fast-ion glasses and terminal Ge–I / As–I links "
+                    "in chalcohalide glasses (Te73Ge20I7), expanding free volume."
+                ),
+            }
+        if symbol == "Mg":
+            ligand = _pick_real_ligand(
+                "Mg", ["Cu", "Zn", "O", "Y", "Ca"], partner_list, partner_counts
+            )
+            return {
+                "motif_id": "icosahedral_cluster_cn12",
+                "title": "Mg-Centered Polytetrahedral BMG Host Shell & High-Field Oxide Modifier",
+                "coordination_number": "CN = 12 (BMG Host) / CN = 5–6 (Oxide Modifier)",
+                "short_cn_label": "CN=12 / 6",
+                "bond_angle": "Polytetrahedral metallic packing / distorted MgO5–MgO6",
+                "central_symbol": "Mg",
+                "ligand_symbol": ligand,
+                "geometry_summary": (
+                    f"Intermediate-radius Mg (r = 160 pm) forms CN ≈ 12 polytetrahedral host shells with {ligand} "
+                    "in Mg–Cu–Y and Mg–Zn metallic glasses, and acts as a high-field-strength CN = 5–6 modifier "
+                    "in alkaline-earth silicate, phosphate, and fluoride glasses."
+                ),
+            }
+        cb = class_breakdown or {}
+        mg_cnt = int(cb.get("Metallic Glass", 0))
+        oxide_cnt = int(cb.get("Oxide", 0))
+        non_mg_cnt = sum(v for k, v in cb.items() if k != "Metallic Glass")
+        if mg_cnt > 0 and (oxide_cnt == 0 or mg_cnt > non_mg_cnt):
+            ligand = _pick_real_ligand(
+                symbol,
+                ["Al", "Cu", "Co", "Fe", "Zn", "Mg", "Si", "Ge", "Ni"],
+                partner_list,
+                partner_counts,
+            )
+            return {
+                "motif_id": "bmg_large_atom_cage",
+                "title": f"Large-Atom {symbol}-Centered Frank–Kasper / Polytetrahedral BMG Cage",
+                "coordination_number": "CN = 14–16 (Frank–Kasper Z15/Z16 Cage)",
+                "short_cn_label": "CN=14–16",
+                "bond_angle": "Polytetrahedral multi-shell metallic packing",
+                "central_symbol": symbol,
+                "ligand_symbol": ligand,
+                "geometry_summary": (
+                    f"Large electropositive {symbol} atom forms high-coordination Z14–Z17 "
+                    f"Frank–Kasper / polytetrahedral cages with {ligand} and transition/simple metals, "
+                    "generating strong atomic-size mismatch (δ > 12%) that frustrates crystallization."
+                ),
+            }
+        ligand = _pick_real_ligand(
+            symbol, ["O", "S", "Se", "F", "I"], partner_list, partner_counts
+        )
+        bmg_clause_mod = (
+            " or forms large-radius Z15-Z17 cages in metallic glasses"
+            if mg_cnt > 0
+            else ""
+        )
         return {
             "motif_id": "modifier_nbo_cage",
             "title": f"{symbol}+/n+ Network Modifier Cage & Non-Bridging Anions (NBO)",
@@ -309,10 +635,10 @@ def determine_coordination_3d_motif(
             "short_cn_label": "CN=6–9",
             "bond_angle": "Irregular multi-oxygen / multi-atom coordination shell",
             "central_symbol": symbol,
-            "ligand_symbol": "O",
+            "ligand_symbol": ligand,
             "geometry_summary": (
-                f"{symbol} occupies interstitial cages coordinated by non-bridging anions "
-                "(depolymerizing Q4 -> Q3) or forms large-radius Z15-Z17 cages in metallic glasses."
+                f"{symbol} occupies interstitial cages coordinated by non-bridging {ligand} anions "
+                f"(depolymerizing Q4 -> Q3){bmg_clause_mod}."
             ),
         }
 
@@ -447,11 +773,23 @@ def build_periodic_table_118_dataset(
             m.reference_doi,
             m.source_reference AS reference_citation,
             m.paper_title,
+            m.system_tetrahedral_flag,
             m.crystalline_conversion_note AS notes,
+            m.has_fsdp,
+            m.principal_peak_q1_inv_A,
             m.fsdp_q1_inv_A,
             m.r1_bond_length_A,
             m.mean_bond_angle_deg,
             m.dominant_ring_or_voronoi,
+            m.tg_K,
+            m.tx_K,
+            m.delta_tx_K,
+            m.log10_rc_K_per_s,
+            m.critical_casting_diameter_mm,
+            m.rc_is_direct_measurement,
+            m.rc_provenance,
+            m.foundational_theory_doi,
+            m.foundational_theory_reference,
             m.structural_characterization_json
         FROM material_elements me
         JOIN materials m ON m.id = me.material_id
@@ -459,6 +797,7 @@ def build_periodic_table_118_dataset(
         """
     )
     systems_by_element: Dict[str, List[Dict[str, Any]]] = {}
+    systems_sro_by_formula: Dict[str, Dict[str, Any]] = {}
     for row in cur.fetchall():
         sym = row["element_symbol"]
         tet_flag = int(row["tetrahedral_coordination_flag"])
@@ -474,10 +813,27 @@ def build_periodic_table_118_dataset(
         conv_note = row["notes"]
         sc_raw = row["structural_characterization_json"]
         sc_obj = json.loads(sc_raw) if sc_raw else {}
+        if isinstance(sc_obj, dict) and isinstance(sc_obj.get("diffraction_sq"), dict):
+            diff_sq_obj = dict(sc_obj["diffraction_sq"])
+            diff_sq_obj["has_fsdp"] = bool(row["has_fsdp"])
+            diff_sq_obj["principal_peak_q1_inv_A"] = (
+                round(float(row["principal_peak_q1_inv_A"]), 3)
+                if row["principal_peak_q1_inv_A"] is not None
+                else None
+            )
+            diff_sq_obj["fsdp_q1_inv_A"] = (
+                round(float(row["fsdp_q1_inv_A"]), 3)
+                if row["fsdp_q1_inv_A"] is not None
+                else None
+            )
+            sc_obj["diffraction_sq"] = diff_sq_obj
+        formula_key = row["formula"]
+        if formula_key not in systems_sro_by_formula:
+            systems_sro_by_formula[formula_key] = sc_obj
         systems_by_element.setdefault(sym, []).append(
             {
                 "material_id": int(row["material_id"]),
-                "formula": row["formula"],
+                "formula": formula_key,
                 "raw_formula": row["raw_formula"],
                 "material_class": row["material_class"],
                 "synthesis_regime": row["synthesis_regime"] or "bulk_melt_quenched",
@@ -495,8 +851,15 @@ def build_periodic_table_118_dataset(
                 "reference_citation": ref_cit,
                 "source_reference": ref_cit,
                 "paper_title": row["paper_title"] or "",
+                "system_tetrahedral_flag": int(row["system_tetrahedral_flag"]),
                 "notes": conv_note,
                 "crystalline_conversion_note": conv_note,
+                "has_fsdp": bool(row["has_fsdp"]),
+                "principal_peak_q1_inv_A": (
+                    round(float(row["principal_peak_q1_inv_A"]), 3)
+                    if row["principal_peak_q1_inv_A"] is not None
+                    else None
+                ),
                 "fsdp_q1_inv_A": (
                     round(float(row["fsdp_q1_inv_A"]), 3)
                     if row["fsdp_q1_inv_A"] is not None
@@ -513,7 +876,30 @@ def build_periodic_table_118_dataset(
                     else None
                 ),
                 "dominant_ring_or_voronoi": row["dominant_ring_or_voronoi"] or "",
-                "structural_characterization": sc_obj,
+                "tg_K": round(float(row["tg_K"]), 1) if row["tg_K"] is not None else None,
+                "tx_K": round(float(row["tx_K"]), 1) if row["tx_K"] is not None else None,
+                "delta_tx_K": (
+                    round(float(row["delta_tx_K"]), 1)
+                    if row["delta_tx_K"] is not None
+                    else None
+                ),
+                "estimated_log10_rc_K_per_s": (
+                    round(float(row["log10_rc_K_per_s"]), 2)
+                    if row["log10_rc_K_per_s"] is not None
+                    else None
+                ),
+                "critical_casting_diameter_mm": (
+                    round(float(row["critical_casting_diameter_mm"]), 2)
+                    if row["critical_casting_diameter_mm"] is not None
+                    else None
+                ),
+                "rc_is_direct_measurement": bool(row["rc_is_direct_measurement"]),
+                "rc_provenance": row["rc_provenance"],
+                "foundational_theory_doi": row["foundational_theory_doi"] or "",
+                "foundational_theory_reference": row["foundational_theory_reference"] or "",
+                "structural_characterization": {
+                    "provenance": sc_obj.get("provenance", {}),
+                },
             }
         )
     conn.close()
@@ -584,6 +970,7 @@ def build_periodic_table_118_dataset(
             )
 
     # Map crystalline-to-amorphous benchmark examples per element
+    valid_base_elements = {el["symbol"] for el in base_elements_118}
     benchmarks_by_element: Dict[str, List[Dict[str, Any]]] = {}
     for ex in CRYSTALLINE_TO_AMORPHOUS_EXAMPLES:
         enriched_ex = {
@@ -594,12 +981,7 @@ def build_periodic_table_118_dataset(
             "structural_mechanism": ex["mechanism"],
             "reference_doi": ex["doi"],
         }
-        tokens = set(
-            re.findall(
-                r"[A-Z][a-z]?",
-                ex["amorphous_system"] + " " + ex["added_element"] + " " + ex["crystalline_parent"],
-            )
-        )
+        tokens = _extract_conversion_example_elements(ex, valid_elements=valid_base_elements)
         for sym in el_stats_map:
             if sym in tokens:
                 benchmarks_by_element.setdefault(sym, []).append(enriched_ex)
@@ -645,6 +1027,7 @@ def build_periodic_table_118_dataset(
         uniq_partners = int(st["unique_partner_elements"]) if st else 0
 
         rb_raw = st["role_breakdown"] if st else {}
+        bmg_cage_cnt = int(rb_raw.get("BMG Large-Atom Host / Topological Cage", 0))
         role_counts = {
             "network_former": (
                 int(rb_raw.get("Primary Tetrahedral Network Former", 0))
@@ -654,7 +1037,11 @@ def build_periodic_table_118_dataset(
                 int(rb_raw.get("Tetrahedral Intermediate / Network Former", 0))
                 + int(rb_raw.get("Network Intermediate", 0))
             ),
-            "modifier": int(rb_raw.get("Network Modifier / Charge Compensator", 0)),
+            "modifier": (
+                int(rb_raw.get("Network Modifier / Charge Compensator", 0))
+                + bmg_cage_cnt
+            ),
+            "bmg_cage": bmg_cage_cnt,
             "metallic_glass_matrix": (
                 int(rb_raw.get("Metallic Glass Matrix / Cluster Former", 0))
                 + int(rb_raw.get("Glass-Forming Metalloid Solute", 0))
@@ -684,8 +1071,17 @@ def build_periodic_table_118_dataset(
         elec_cfg = base_el.get("electronic_configuration") or {}
         chem_bond = base_el.get("chemical_bonding") or {}
         crystal_sys = cryst.get("crystal_system") or "Unknown"
+        class_bd = st["class_breakdown"] if st else {}
 
-        motif_3d = determine_coordination_3d_motif(sym, cat_key, tet_cnt, crystal_sys)
+        motif_3d = determine_coordination_3d_motif(
+            sym,
+            cat_key,
+            tet_cnt,
+            crystal_sys,
+            class_bd,
+            top_partners=[p["partner"] for p in raw_partners],
+            partner_counts={p["partner"]: int(p["count"]) for p in raw_partners},
+        )
         motif_3d["motif_label"] = motif_3d["title"]
         motif_3d["typical_coordination"] = motif_3d["coordination_number"]
         motif_3d["prototype_unit"] = motif_3d["bond_angle"]
@@ -702,6 +1098,11 @@ def build_periodic_table_118_dataset(
         if el_sys_list:
             proto_sys = el_sys_list[0]
             q1_vals = [
+                float(s["principal_peak_q1_inv_A"])
+                for s in el_sys_list
+                if s.get("principal_peak_q1_inv_A") is not None
+            ]
+            fsdp_vals = [
                 float(s["fsdp_q1_inv_A"])
                 for s in el_sys_list
                 if s.get("fsdp_q1_inv_A") is not None
@@ -738,13 +1139,22 @@ def build_periodic_table_118_dataset(
                 "prototype_doi": proto_sys["reference_doi"],
                 "prototype_citation": proto_sys["reference_citation"],
                 "prototype_paper_title": proto_sys.get("paper_title", ""),
-                "fsdp_q1_range_inv_A": (
+                "q1_range_inv_A": (
                     {
                         "min": round(min(q1_vals), 3),
                         "mean": round(sum(q1_vals) / len(q1_vals), 3),
                         "max": round(max(q1_vals), 3),
                     }
                     if q1_vals
+                    else None
+                ),
+                "fsdp_q1_range_inv_A": (
+                    {
+                        "min": round(min(fsdp_vals), 3),
+                        "mean": round(sum(fsdp_vals) / len(fsdp_vals), 3),
+                        "max": round(max(fsdp_vals), 3),
+                    }
+                    if fsdp_vals
                     else None
                 ),
                 "r1_bond_length_range_A": (
@@ -766,7 +1176,6 @@ def build_periodic_table_118_dataset(
                     else None
                 ),
                 "dominant_motifs": dom_motifs[:6],
-                "prototype_characterization": proto_sys.get("structural_characterization", {}),
             }
         else:
             struct_char_summary = {
@@ -775,6 +1184,14 @@ def build_periodic_table_118_dataset(
                 "direct_experimental_benchmark_count": 0,
                 "composition_weighted_reconstruction_count": 0,
             }
+
+        tg_vals = [float(s["tg_K"]) for s in el_sys_list if s.get("tg_K") is not None]
+        dtx_vals = [float(s["delta_tx_K"]) for s in el_sys_list if s.get("delta_tx_K") is not None]
+        rc_vals = [
+            float(s["estimated_log10_rc_K_per_s"])
+            for s in el_sys_list
+            if s.get("estimated_log10_rc_K_per_s") is not None
+        ]
 
         el_record = {
             "atomic_number": z,
@@ -788,7 +1205,7 @@ def build_periodic_table_118_dataset(
             "radioactive": bool(base_el.get("radioactive", False)),
             # Amorphous Periodic Table Visual & Structural Classification
             "in_amorphous_dataset": st is not None,
-            "fill_mode": fill_mode,  # "full" (49), "half" (28), "none" (41)
+            "fill_mode": fill_mode,  # "full" (50), "half" (28), "none" (40)
             "amorphous_category_key": cat_key,
             "category_code": cat_key,
             "amorphous_category_label": vis_meta["category_label"],
@@ -866,6 +1283,20 @@ def build_periodic_table_118_dataset(
             "top_correlations": sorted_corrs,
             "verified_systems": el_sys_list,
             "structural_characterization_summary": struct_char_summary,
+            "backbone_role_ratio": float(st.get("backbone_role_ratio", 0.0)) if st else 0.0,
+            "sample_confidence_kappa": float(st.get("sample_confidence_kappa", 0.0)) if st else 0.0,
+            "gfa_summary": {
+                "systems_with_tg_count": len(tg_vals),
+                "mean_tg_K": round(sum(tg_vals) / len(tg_vals), 1) if tg_vals else None,
+                "min_tg_K": round(min(tg_vals), 1) if tg_vals else None,
+                "max_tg_K": round(max(tg_vals), 1) if tg_vals else None,
+                "max_delta_tx_K": round(max(dtx_vals), 1) if dtx_vals else None,
+                "min_log10_rc_K_per_s": round(min(rc_vals), 2) if rc_vals else None,
+                "mean_log10_rc_K_per_s": round(sum(rc_vals) / len(rc_vals), 2) if rc_vals else None,
+                "measured_rc_count": sum(1 for s in el_sys_list if s.get("rc_provenance") == "measured"),
+                "estimated_rc_count": sum(1 for s in el_sys_list if s.get("rc_provenance") == "regime_estimate"),
+            },
+            "amorphous_advantages": get_advantages_for_element(sym),
             "conversion_benchmarks": benchmarks_by_element.get(sym, []),
             "conversion_examples": benchmarks_by_element.get(sym, []),
             "motif_3d": motif_3d,
@@ -895,12 +1326,14 @@ def build_periodic_table_118_dataset(
             "synthesis_regime_summary": stats_data["metadata"].get("synthesis_regime_summary", []),
             "group_comparison_summary": t_sub["group_comparison_summary"],
         },
+        "amorphous_advantage_benchmarks": get_advantage_payload(),
+        "systems_sro_by_formula": systems_sro_by_formula,
         "elements": compiled_elements,
     }
 
     output_json_path.parent.mkdir(parents=True, exist_ok=True)
     with open(output_json_path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2, ensure_ascii=False)
+        json.dump(payload, f, separators=(",", ":"), ensure_ascii=False)
 
     return payload
 

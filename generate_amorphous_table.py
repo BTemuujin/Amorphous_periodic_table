@@ -6,13 +6,14 @@ Loads `data/amorphous_periodic_table_118.json` and renders a 300 DPI
 publication-grade static periodic table poster (`amorphous_periodic_table.png`),
 modeled after `mag_periodic_table/generate_magnetic_table.py`.
 
-Visual Encoding:
-- FULL CELL COLOR (49 elements): Elements that make amorphous phase formation possible
+Visual Encoding (78 active elements):
+- FULL CELL COLOR (50 elements): Elements that make amorphous phase formation possible
   (Primary Tetrahedral Formers, Bridging Anion Formers, Conditional Tetrahedral
-  Intermediates, Oxide/Chalcogenide Intermediates, and Metallic Cluster Formers).
+  Intermediates, Oxide/Chalcogenide/Halide Intermediates, and Metallic Cluster/BMG
+  Intermediates: 5 + 7 + 12 + 11 + 15 = 50).
 - DIAGONAL 50/50 HALF CELL COLOR (28 elements): Elements that are part of reported
   amorphous systems as Network Modifiers / Charge Compensators / Topological Cages.
-- UNCOLORED / WHITE (41 elements): Elements with zero verified inorganic amorphous
+- UNCOLORED / WHITE (40 elements): Elements with zero verified inorganic amorphous
   systems in `amorphous_materials.db`.
 """
 
@@ -74,13 +75,13 @@ CONFIG = {
     "colors": {
         "text_dark": "#0F172A",
         "text_muted": "#475569",
-        "text_unreported": "#94A3B8",
+        "text_unreported": "#64748B",
         "header_color": "#0F172A",
         "axis_number_color": "#64748B",
         "tet_badge": "#0369A1",
         "tet_badge_halo": "#FFFFFF",
         "metric_color": "#0F172A",
-        "radioactive_hatch": "#64748B",
+        "radioactive_hatch": "#1E293B",
         "callout_arrow": "#0284C7",
         "box_border": "#CBD5E1",
         "box_bg": "#FFFFFF",
@@ -90,7 +91,8 @@ CONFIG = {
         "cell_height": 0.94,
         "cell_border_width": 1.5,
         "hatch_pattern": "///",
-        "hatch_alpha": 0.30,
+        "hatch_alpha": 0.34,
+        "hatch_alpha_unreported": 0.26,
         "row_y": {
             1: 11.20,
             2: 10.12,
@@ -199,6 +201,7 @@ def draw_element_cell_background(
         ax.add_patch(uncolored_patch)
 
     if is_radioactive:
+        effective_alpha = hatch_alpha if hatch_alpha > 0 else (0.34 if fill_mode in ("full", "half") else 0.26)
         hatch_box = FancyBboxPatch(
             (x, y),
             w,
@@ -208,13 +211,14 @@ def draw_element_cell_background(
             edgecolor=hatch_col,
             linewidth=0.0,
             hatch=hatch_pattern,
-            alpha=hatch_alpha,
+            alpha=effective_alpha,
             zorder=3.0,
         )
         ax.add_patch(hatch_box)
 
 
 def render_periodic_table() -> None:
+    plt.rcParams["hatch.linewidth"] = 1.15
     canvas_cfg = CONFIG["canvas"]
     fonts_cfg = CONFIG["fonts"]
     fs = CONFIG["font_sizes"]
@@ -226,6 +230,21 @@ def render_periodic_table() -> None:
 
     elements = payload["elements"]
     elem_by_z = {int(e["atomic_number"]): e for e in elements}
+
+    meta = payload.get("metadata", {})
+    total_sys = int(meta.get("total_verified_amorphous_systems", 247))
+    active_els = int(meta.get("active_amorphous_elements", 78))
+    fm_counts = meta.get("fill_mode_counts", {})
+    n_full = int(fm_counts.get("full", 50))
+    n_half = int(fm_counts.get("half", 28))
+    n_none = int(fm_counts.get("none", 40))
+    cat_counts = meta.get("category_counts", {})
+    n_1a = int(cat_counts.get("primary_tetrahedral_former", 5))
+    n_1b = int(cat_counts.get("bridging_anion_former", 7))
+    n_2a = int(cat_counts.get("conditional_tetrahedral_intermediate", 12))
+    n_2b = int(cat_counts.get("oxide_chalcogenide_intermediate", 11))
+    n_2c = int(cat_counts.get("metallic_cluster_intermediate", 15))
+    n_tet = sum(1 for e in elements if e.get("has_tetrahedral_motif"))
 
     fig = plt.figure(
         figsize=(canvas_cfg["fig_width_inches"], canvas_cfg["fig_height_inches"]),
@@ -319,8 +338,11 @@ def render_periodic_table() -> None:
             is_radioactive=is_rad,
             hatch_col=col["radioactive_hatch"],
             hatch_pattern=geom["hatch_pattern"],
-            hatch_alpha=geom["hatch_alpha"],
+            hatch_alpha=geom["hatch_alpha"] if fill_mode in ("full", "half") else geom["hatch_alpha_unreported"],
         )
+
+        rad_text_halo = text_halo if (is_rad and fill_mode != "none") else None
+        cell_text_halo = text_halo if (fill_mode == "half" or (is_rad and fill_mode != "none")) else None
 
         # Atomic Number (top-left)
         num_color = col["text_unreported"] if fill_mode == "none" else col["text_dark"]
@@ -333,11 +355,12 @@ def render_periodic_table() -> None:
             fontsize=fs["cell_number"],
             fontweight="bold",
             color=num_color,
+            path_effects=rad_text_halo,
             family=fonts_cfg["family"],
             zorder=4,
         )
 
-        # Tetrahedral Network Motif Diamond Badge (top-right)
+        # Tetrahedral Network Motif Diamond Badge or Radioactive Marker (top-right)
         if has_tet:
             ax.text(
                 x + cell_w - 0.07,
@@ -349,6 +372,19 @@ def render_periodic_table() -> None:
                 fontweight="bold",
                 color=col["tet_badge"],
                 path_effects=badge_stroke,
+                family=fonts_cfg["family"],
+                zorder=5,
+            )
+        elif is_rad:
+            ax.text(
+                x + cell_w - 0.07,
+                y + cell_h - 0.14,
+                "☢",
+                ha="right",
+                va="center",
+                fontsize=10.5,
+                color="#475569" if fill_mode == "none" else "#1E293B",
+                path_effects=rad_text_halo,
                 family=fonts_cfg["family"],
                 zorder=5,
             )
@@ -366,40 +402,51 @@ def render_periodic_table() -> None:
             fontsize=sym_size,
             fontweight="heavy",
             color=sym_color,
-            path_effects=text_halo if fill_mode == "half" else None,
+            path_effects=cell_text_halo,
             family=fonts_cfg["family"],
             zorder=4,
         )
 
         if occ > 0:
             # Role subtitle line
+            role_size = (
+                fs["cell_role"]
+                if len(short_role) <= 11
+                else (9.5 if len(short_role) <= 13 else 8.9)
+            )
             ax.text(
                 x + cell_w / 2.0,
                 y + cell_h * 0.33,
                 short_role,
                 ha="center",
                 va="center",
-                fontsize=fs["cell_role"],
+                fontsize=role_size,
                 fontweight="semibold",
                 color=col["text_muted"],
-                path_effects=text_halo if fill_mode == "half" else None,
+                path_effects=cell_text_halo,
                 family=fonts_cfg["family"],
                 zorder=4,
             )
             # Bottom quantitative metric: Primary Coordination Motif + Raw System Count
             short_cn = elem.get("short_cn_label", "CN=4")
             metric_str = f"{short_cn} · N={occ}"
+            metric_size = (
+                fs["cell_metric"]
+                if len(metric_str) <= 10
+                else round(fs["cell_metric"] * 10.5 / len(metric_str), 2)
+            )
             ax.text(
                 x + cell_w / 2.0,
-                y + 0.12,
+                y + cell_h * 0.125,
                 metric_str,
                 ha="center",
                 va="center",
-                fontsize=fs["cell_metric"],
+                fontsize=metric_size,
                 fontweight="bold",
-                color=col["metric_color"],
+                color="#1E293B",
                 family=fonts_cfg["family"],
-                zorder=4,
+                path_effects=cell_text_halo,
+                zorder=5,
             )
         else:
             ax.text(
@@ -496,7 +543,7 @@ def render_periodic_table() -> None:
     ax.text(
         lx_lbl - 0.25,
         ly_lbl + cell_h / 2.0,
-        "* Lanthanides\n   (57–71)",
+        "* Lanthanides\n   (57–71; Pm unrep.)",
         ha="right",
         va="center",
         fontsize=fs["series_labels"],
@@ -547,11 +594,10 @@ def render_periodic_table() -> None:
         color=col["header_color"],
         family=fonts_cfg["family"],
     )
-    total_sys = payload.get("metadata", {}).get("total_verified_amorphous_systems", 241)
     ax.text(
         title_x,
         title_y - 0.54,
-        f"Full-Color Amorphous Phase Formers & Intermediates (49) • Half-Color Network Modifiers (28) • {total_sys} Verified Systems",
+        f"Full-Color Amorphous Phase Formers & Intermediates ({n_full}) • Half-Color Network Modifiers & BMG Cages ({n_half}) • {total_sys} Verified Systems",
         ha="left",
         va="top",
         fontsize=fs["subtitle"],
@@ -656,7 +702,7 @@ def render_periodic_table() -> None:
         zorder=4,
     )
     si_el = elem_by_z.get(14, {})
-    si_occ = int(si_el.get("occurrence_count", 65))
+    si_occ = int(si_el.get("occurrence_count", 66))
     ax.text(
         sc_x + sc_w / 2.0,
         sc_y + 0.16,
@@ -706,7 +752,7 @@ def render_periodic_table() -> None:
     ax.text(
         b1_x + 0.66,
         fm_y1 + sw_h / 2.0,
-        "FULL COLOR (49 el): Makes amorphous phase possible",
+        f"FULL COLOR ({n_full} el): Makes amorphous phase possible",
         fontsize=9.6,
         fontweight="bold",
         color=col["text_dark"],
@@ -722,7 +768,7 @@ def render_periodic_table() -> None:
     ax.text(
         b1_x + 0.66,
         fm_y2 + sw_h / 2.0,
-        "HALF COLOR (28 el): Part of reported amorphous systems",
+        f"HALF COLOR ({n_half} el): Part of reported amorphous systems",
         fontsize=9.6,
         fontweight="bold",
         color=col["text_dark"],
@@ -731,15 +777,44 @@ def render_periodic_table() -> None:
         zorder=4,
     )
 
-    # White mini swatch
+    # White unreported mini swatch + Hatched Radioactive mini swatch
     draw_element_cell_background(
         ax, b1_x + 0.18, fm_y3, sw_w, sw_h, "none", "#FFFFFF", "#CBD5E1", 1.1, False, "", "", 0.0
     )
     ax.text(
-        b1_x + 0.66,
+        b1_x + 0.64,
         fm_y3 + sw_h / 2.0,
-        "WHITE (41 el): Unreported  |  /// = Radioactive",
-        fontsize=9.5,
+        f"WHITE ({n_none} el): Unreported",
+        fontsize=9.1,
+        fontweight="semibold",
+        color=col["text_muted"],
+        va="center",
+        family=fonts_cfg["family"],
+        zorder=4,
+    )
+
+    rad_sw_x = b1_x + 2.22
+    rad_sw_w = 0.34
+    draw_element_cell_background(
+        ax,
+        rad_sw_x,
+        fm_y3,
+        rad_sw_w,
+        sw_h,
+        "none",
+        "#FFFFFF",
+        "#94A3B8",
+        1.1,
+        True,
+        col["radioactive_hatch"],
+        geom["hatch_pattern"],
+        geom["hatch_alpha_unreported"],
+    )
+    ax.text(
+        rad_sw_x + rad_sw_w + 0.08,
+        fm_y3 + sw_h / 2.0,
+        "Radioactive (Tc, Pm, Z≥84)",
+        fontsize=9.0,
         fontweight="semibold",
         color=col["text_muted"],
         va="center",
@@ -783,43 +858,43 @@ def render_periodic_table() -> None:
             "full",
             "#7EC8E3",
             "#0284C7",
-            "1a. Primary Tetrahedral Formers (Full, 5 el)",
+            f"1a. Primary Tetrahedral Formers (Full, {n_1a} el)",
             "Si, Ge, P, B, As — Continuous random network (CRN) backbones",
         ),
         (
             "full",
             "#A7F3D0",
             "#059669",
-            "1b. Bridging Anion Formers (Full, 7 el)",
+            f"1b. Bridging Anion Formers (Full, {n_1b} el)",
             "O, S, Se, N, F, Cl, Br — Flexible CN=2–3 bridging ligands",
         ),
         (
             "full",
             "#C4B5FD",
             "#7C3AED",
-            "2a. Conditional Tetrahedral Intermediates (Full, 12 el)",
-            "Al, Ga, Zn, Be, C, V, Mo, W, Ti, Sn, In, Cd — Compensated MX4",
+            f"2a. Conditional Tetrahedral Intermediates (Full, {n_2a} el)",
+            "Al, Zn, C, Ga, Ti, Mo, In, Be, Sn, W, Cd, V — Compensated MX4",
         ),
         (
             "full",
             "#FDE68A",
             "#D97706",
-            "2b. Oxide / Chalcogenide / BMG Intermediates (Full, 13 el)",
-            "Te, Sb, Bi, Pb, Fe, Zr, Hf, Nb, Ta, Sc, Tl, Os, Th — Polyhedral / early-TM",
+            f"2b. Oxide / Chalcogenide / Halide Intermediates (Full, {n_2b} el)",
+            "Te, Sb, Ta, Hf, Bi, Pb, Sc, Os, Tl, Hg, Th — Polyhedral / Lone-Pair",
         ),
         (
             "full",
             "#FDBA74",
             "#EA580C",
-            "2c. Metallic Cluster / BMG Intermediates (Full, 12 el)",
-            "Cu, Ni, Co, Pd, Pt, Au, Cr, Mn, Ru, Rh, Re, Ir — <0,0,12,0> BMG",
+            f"2c. Metallic Cluster / BMG Intermediates (Full, {n_2c} el)",
+            "Cu, Ni, Zr, Fe, Co, Pd, Nb, Mn, Pt, Cr, Au, Ru, Rh, Re, Ir — <0,0,12,0> BMG",
         ),
         (
             "half",
             "#F9A8D4",
             "#DB2777",
-            "3. Network Modifiers & Cages (Half-Split, 28 el)",
-            "Li–Cs, Mg–Ba, Ag, Y, La–Lu, U, I, H — Depolymerize NBOs / cages",
+            f"3. Network Modifiers & BMG Cages (Half-Split, {n_half} el)",
+            "Li–Cs, Mg–Ba, Ag, Y, La–Lu (excl. Pm), U, I, H — NBO modifiers & BMG cages",
         ),
     ]
 
@@ -873,7 +948,7 @@ def render_periodic_table() -> None:
     ax.text(
         b2_x + 0.42,
         ind_y,
-        "= Verified 4-Coordinate Tetrahedral Motif (17 el: Si, Ge, P, B, As, Al..Cd)",
+        f"= Verified 4-Coordinate Tetrahedral Motif ({n_tet} el: Si, Ge, P, B, As, Al..V)",
         fontsize=9.4,
         fontweight="bold",
         color=col["text_dark"],
@@ -885,13 +960,24 @@ def render_periodic_table() -> None:
     # -------------------------------------------------------------------------
     # FOOTNOTE ATTRIBUTION
     # -------------------------------------------------------------------------
+    doi_registry_path = SCRIPT_DIR / "data" / "verified_doi_registry.json"
+    n_verified_dois = 263
+    if doi_registry_path.exists():
+        try:
+            with open(doi_registry_path, "r", encoding="utf-8") as df:
+                n_verified_dois = int(
+                    json.load(df).get("metadata", {}).get("total_unique_verified_dois", 263)
+                )
+        except Exception:
+            n_verified_dois = 263
+
     foot_x = 0.55
     foot_y = -0.10
     footnote_text = (
-        f"Scientific Methodology & Verification Criteria (amorphous_materials.db — {total_sys} Experimental Systems, 77 Elements, 100% Crossref-Verified DOIs):\n"
-        "• Strictly filtered for peer-reviewed inorganic amorphous systems verified by diffuse X-ray/neutron scattering halos (FSDP), TEM selected area electron diffraction (SAED), and/or DSC glass transition (Tg/Tx).\n"
-        "• Full Cell Coloring (49 elements): Network Formers & Intermediates that construct the amorphous continuous random network (Zachariasen–Phillips–Thorpe CRN) or icosahedral/polytetrahedral metallic glass backbone (Inoue Rules).\n"
-        "• Diagonal 50/50 Half Cell Coloring (28 elements): Network Modifiers, Charge Compensators, and Topological Cages that participate exclusively within multicomponent amorphous systems."
+        f"Scientific Methodology & Data Provenance (amorphous_materials.db — {total_sys} Experimental Systems, {active_els} Active Elements, {n_verified_dois} Crossref/OpenAlex-Verified DOIs, 100% HTTP 200):\n"
+        "• Data Provenance Key — [Real Data]: 247 peer-reviewed inorganic amorphous systems, DOIs, structural roles, CN=4 motifs, Tg/Tx, 3 measured Rc, & atomic constants | [Reconstruction]: interactive Fourier S(Q)/g(r)/P(θ) curves | [Model Estimate]: regime Rc estimates (229 sys), Si score, & calculator.\n"
+        f"• Full Cell Coloring ({n_full} elements, Real Data): Network Formers & Intermediates that construct the amorphous continuous random network (Zachariasen–Phillips–Thorpe CRN) or icosahedral/polytetrahedral metallic glass backbone (Inoue–Miracle Rules).\n"
+        f"• Diagonal 50/50 Half Cell Coloring ({n_half} elements, Real Data): Network Modifiers, Charge Compensators, and Frank–Kasper BMG Cages that participate within multicomponent amorphous systems."
     )
     ax.text(
         foot_x,

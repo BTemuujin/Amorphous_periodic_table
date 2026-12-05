@@ -15,12 +15,26 @@ Parses experimental amorphous records into a normalized schema:
 
 from __future__ import annotations
 
+import os
+
+for _blas_var in (
+    "OPENBLAS_NUM_THREADS",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "BLIS_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+):
+    os.environ.setdefault(_blas_var, "1")
+
+from concurrent.futures import ProcessPoolExecutor
 from fractions import Fraction
 import json
 import math
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+from src.step1_retrieve_literature import VALID_ELEMENTS
 
 # Approximate IUPAC Table VI electronegativity/electropositivity sequence
 # (lower rank = more electropositive, placed earlier in IUPAC formula).
@@ -71,7 +85,7 @@ PRIMARY_NETWORK_FORMERS = {"Si", "Ge", "B", "P", "As"}
 INTERMEDIATE_ELEMENTS = {
     "Al", "Ga", "Ti", "V", "Mo", "W", "Te", "Se", "S", "Sb", "Bi",
     "Zn", "Pb", "Be", "Fe", "Nb", "Ta", "Zr", "Hf", "Sn", "In", "Cd", "C", "N", "Sc",
-    "Tl", "Os", "Th",
+    "Tl", "Os", "Th", "Hg",
 }
 ELECTROPOSITIVE_MODIFIER_CATIONS = {
     "Li", "Na", "K", "Rb", "Cs", "Ag",
@@ -82,55 +96,102 @@ ELECTROPOSITIVE_MODIFIER_CATIONS = {
 
 
 
+def _format_coeff(val: float) -> str:
+    """Format stoichiometric coefficient as plain decimal (never scientific notation)."""
+    text = f"{val:.10f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
 def parse_single_formula_unit(sub_formula: str) -> Dict[str, float]:
     """Parse a single chemical formula unit, recursively expanding parenthesized/bracketed groups.
+
+    Validates balanced parentheses/brackets, full-string element-token coverage, valid IUPAC
+    element symbols, and strictly positive stoichiometric counts.
 
     Examples:
         'Ca(PO3)2' -> {'Ca': 1.0, 'P': 2.0, 'O': 6.0}
         '(Zr0.5Cu0.5)90Al10' -> {'Zr': 45.0, 'Cu': 45.0, 'Al': 10.0}
     """
     expr = sub_formula.strip()
+    if not expr:
+        raise ValueError("Empty chemical formula unit")
+
     # Iteratively expand innermost (...)m or [...]m groups until flat
     while True:
         match = INNER_GROUP_REGEX.search(expr)
         if not match:
             break
+        open_delim = expr[match.start()]
+        close_pos = match.end() - len(match.group(2) or "") - 1
+        close_delim = expr[close_pos]
+        if (open_delim == "(" and close_delim != ")") or (open_delim == "[" and close_delim != "]"):
+            raise ValueError(f"Mismatched delimiters in formula unit: {sub_formula}")
         inner_content, mult_str = match.groups()
         group_mult = float(mult_str) if mult_str else 1.0
+        if group_mult <= 0:
+            raise ValueError(f"Non-positive group multiplier {group_mult} in formula: {sub_formula}")
         inner_counts = parse_single_formula_unit(inner_content)
         expanded_str = "".join(
-            f"{el}{cnt * group_mult:g}" for el, cnt in inner_counts.items()
+            f"{el}{_format_coeff(cnt * group_mult)}" for el, cnt in inner_counts.items()
         )
         expr = expr[: match.start()] + expanded_str + expr[match.end() :]
 
+    if any(ch in expr for ch in "()[]"):
+        raise ValueError(f"Unbalanced parentheses or brackets in formula unit: {sub_formula}")
+
     unit_counts: Dict[str, float] = {}
+    pos = 0
     for el_match in ELEMENT_TOKEN_REGEX.finditer(expr):
+        if el_match.start() != pos:
+            raise ValueError(
+                f"Invalid syntax '{expr[pos:el_match.start()]}' in formula unit: {sub_formula}"
+            )
         el, count_str = el_match.groups()
+        if el not in VALID_ELEMENTS:
+            raise ValueError(f"Unknown chemical element '{el}' in formula unit: {sub_formula}")
         count = float(count_str) if count_str else 1.0
+        if count <= 0:
+            raise ValueError(
+                f"Non-positive stoichiometry {count} for '{el}' in formula unit: {sub_formula}"
+            )
         unit_counts[el] = unit_counts.get(el, 0.0) + count
+        pos = el_match.end()
+
+    if pos != len(expr) or not unit_counts:
+        raise ValueError(
+            f"Unparsed trailing token '{expr[pos:]}' in formula unit: {sub_formula}"
+        )
     return unit_counts
 
 
 def parse_molar_counts(formula: str) -> Tuple[Dict[str, float], int]:
-    """Parse single or hyphenated multi-component formula into unnormalized molar counts and part count.
+    """Parse single or separator-delimited multi-component formula into molar counts and part count.
 
     Note:
-        Hyphenated multi-component formulas (e.g., ``xA-yB`` such as ``2Fe2O3-3P2O5``
-        or ``WO3-4TeO2``) interpret leading numerical coefficients as molar ratios of
-        the respective oxide/chalcogenide/halide components (defaulting to 1.0 when
-        omitted, e.g., equimolar ``ZnO-B2O3``). Weight-percent (wt.%) or unprefixed
-        phase-system notations must be converted to explicit molar stoichiometry before
-        catalog ingestion.
+        Multi-component formulas (separated by ``-``, ``–``, ``—``, ``·``, ``•``, ``⋅``, ``*``,
+        or ``+``, e.g., ``xA-yB`` such as ``2Fe2O3-3P2O5`` or ``14Li2S-5P2S5-GeS2``) interpret
+        leading numerical coefficients as molar ratios of the respective oxide/chalcogenide/halide
+        components (defaulting to 1.0 when omitted, e.g., equimolar ``ZnO-B2O3``). Weight-percent
+        (wt.%) or unprefixed phase-system notations must be converted to explicit molar
+        stoichiometry before catalog ingestion.
     """
-    parts = [p.strip() for p in formula.split("-") if p.strip()]
-    raw_counts: Dict[str, float] = {}
+    cleaned = formula.strip()
+    if not cleaned:
+        raise ValueError("Empty chemical formula")
 
+    parts = [p.strip() for p in re.split(r"[-–—·•⋅*+]", cleaned)]
+    if not parts or any(not p for p in parts):
+        raise ValueError(f"Malformed multi-component separator in formula: {formula}")
+
+    raw_counts: Dict[str, float] = {}
     for part in parts:
         comp_match = COMPONENT_REGEX.match(part)
         if not comp_match:
-            continue
+            raise ValueError(f"Invalid component '{part}' in formula: {formula}")
         mult_str, sub_formula = comp_match.groups()
         multiplier = float(mult_str) if mult_str else 1.0
+        if multiplier <= 0:
+            raise ValueError(f"Non-positive component multiplier {multiplier} in formula: {formula}")
         unit_counts = parse_single_formula_unit(sub_formula)
         for el, count in unit_counts.items():
             raw_counts[el] = raw_counts.get(el, 0.0) + multiplier * count
@@ -298,7 +359,11 @@ def is_element_tetrahedral_former(
 
 
 def classify_element_role_in_material(
-    el: str, material_class: str, is_tet_center: bool, coord_desc: str
+    el: str,
+    material_class: str,
+    is_tet_center: bool,
+    coord_desc: str,
+    num_elements: int = 2,
 ) -> str:
     """Assign functional structural role for the element in this specific material."""
     if is_tet_center:
@@ -312,10 +377,12 @@ def classify_element_role_in_material(
         return "Trigonal/Pyramidal Network Former"
 
     if material_class == "Metallic Glass":
+        if num_elements == 1:
+            return "Metallic Glass Matrix / Cluster Former"
         if el in {"C", "Si", "B", "P", "Ge", "Sn", "Al", "Ga", "Be"}:
             return "Topological/Electronic Stabilizer (Metalloid/Simple Metal)"
         if el in ELECTROPOSITIVE_MODIFIER_CATIONS:
-            return "Network Modifier / Charge Compensator"
+            return "BMG Large-Atom Host / Topological Cage"
         return "Metallic Glass Matrix / Cluster Former"
 
 
@@ -332,20 +399,34 @@ def classify_element_role_in_material(
 
 
 
+SYNTHESIS_REGIME_LABELS: Dict[str, str] = {
+    "bulk_melt_quenched": "Bulk Melt-Quenched Glass",
+    "rapid_quenched_ribbon": "Rapid Ribbon / Splat / Levitation",
+    "vapor_thin_film": "Vapor / Thin-Film Deposition",
+    "chemical_solid_state": "Solid-State / Chemical Amorphization",
+}
+
 VAPOR_THIN_FILM_FORMULAS: set[str] = {
-    "Si", "Ge", "C", "SiH0.12", "SiC", "Si3N4", "BN", "BC2N", "P", "As", "Sb", "B",
-    "Si0.5Ge0.5", "GaAs", "InP", "GaN", "AlN",
+    "Si", "Ge", "C", "SiH0.12", "SiC", "Si3N4", "BN", "BC2N", "As", "Sb", "B",
+    "Si0.5Ge0.5", "GaAs", "InP", "GaN", "AlN", "ZnSnAs2", "GeTe4",
     "FeGe", "FeGe3", "FeSi", "Fe3Si7", "CoSi", "CoGe", "MnSi", "Cr3Si7",
     "Gd7Si43", "Tb3Si17", "Gd3Ge17", "MoGe", "NbSi",
-    "Re0.5Ta0.5", "Ir45Ta55", "Rh75Si25", "Ru75P25", "Ta42Ni40Co18", "V45Zr55",
-    "HfO2-4SiO2", "ZrO2-4SiO2", "InGaZnO4", "TiO2", "Ta2O5", "HfO2", "ZrO2",
-    "ZnSnO3", "In2O3", "OsO2",
+    "W0.5Re0.5", "Rh75Si25", "Ru75B25", "Ta55Ni45", "V45Zr55", "Bi", "Ga",
+    "Al2O3", "HfO2-4SiO2", "ZrO2-4SiO2", "InGaZnO4", "TiO2", "Ta2O5", "HfO2", "ZrO2",
+    "ZnSnO3", "OsO2", "BaO-P2O5",
     "Bi2Se3", "Bi2Te3", "Sb2Te3", "Sb2S3", "Ge2Sb2Te5", "Sb2Se3", "GeTe",
-    "Ag5In5Sb60Te30", "MoS3", "MoS2", "Li10GeP2S12", "Na3PS4",
+    "Ge20Sb5Se75", "Ag5In5Sb60Te30",
+}
+
+CHEMICAL_SOLID_STATE_FORMULAS: set[str] = {
+    "SiBN3C", "SiOC0.4", "Ca0.02SiC0.25O1.52",
+    "14Li2S-5P2S5-GeS2", "Li28GeP10S41", "Na3PS4", "Li3PS4", "Li7P3S11",
+    "Mn26Al74", "H2O", "MnSiO3", "CoSiO3",
+    "P", "MoS3", "MoS2", "In2O3",
 }
 
 RAPID_QUENCHED_OXIDE_FORMULAS: set[str] = {
-    "Al2O3", "Ca3Al4O9", "Y3Al5O12", "BaTi2O5", "MgSiO3",
+    "CaAl2O4", "BaB4O7", "Bi2B4O9", "Y3Al5O12", "BaTi2O5", "MgSiO3", "S",
 }
 
 
@@ -355,15 +436,51 @@ def classify_synthesis_regime(
     material_class: str,
     verification_method: str,
     note: str,
+    explicit_regime: str = "",
+    source_reference: str = "",
 ) -> Tuple[str, str]:
-    """Classify each amorphous system into its canonical experimental synthesis regime."""
+    """Classify each amorphous system into its canonical 4-regime synthesis taxonomy."""
+    if explicit_regime in SYNTHESIS_REGIME_LABELS:
+        return explicit_regime, SYNTHESIS_REGIME_LABELS[explicit_regime]
+
+    if raw_formula in CHEMICAL_SOLID_STATE_FORMULAS or iupac_formula in CHEMICAL_SOLID_STATE_FORMULAS:
+        return "chemical_solid_state", SYNTHESIS_REGIME_LABELS["chemical_solid_state"]
+
     if raw_formula in VAPOR_THIN_FILM_FORMULAS or iupac_formula in VAPOR_THIN_FILM_FORMULAS:
-        return "vapor_thin_film", "Vapor / Thin-Film / Solid-State"
+        return "vapor_thin_film", SYNTHESIS_REGIME_LABELS["vapor_thin_film"]
 
     if raw_formula in RAPID_QUENCHED_OXIDE_FORMULAS or iupac_formula in RAPID_QUENCHED_OXIDE_FORMULAS:
-        return "rapid_quenched_ribbon", "Rapid Ribbon / Splat / Levitation"
+        return "rapid_quenched_ribbon", SYNTHESIS_REGIME_LABELS["rapid_quenched_ribbon"]
 
     combined = f"{verification_method} {note}".lower()
+    if any(
+        kw in combined
+        for kw in (
+            "ball milling",
+            "ball-mill",
+            "ball mill",
+            "mechanochem",
+            "hydrotherm",
+            "solvotherm",
+            "chemical decompos",
+            "polymer-derived",
+            "pyrolysis",
+            "sol-gel",
+            "wet-chemical",
+            "wet-chemically",
+            "thermally decomposed",
+            "chemically precipitated",
+            "solid-state thermal",
+            "precipitat",
+            "thermally converted",
+            "thermal conversion",
+            "electroplat",
+            "electrodepos",
+            "pressure-induced amorphization",
+        )
+    ):
+        return "chemical_solid_state", SYNTHESIS_REGIME_LABELS["chemical_solid_state"]
+
     if any(
         kw in combined
         for kw in (
@@ -373,51 +490,236 @@ def classify_synthesis_regime(
             "uhv-deposited",
             "uhv – deposited",
             "thermally evaporated",
-            "pecvd",
             "chemical-vapor-deposited",
             "cathodic vacuum arc",
             "flash-evaporated",
             "flash evaporation",
             "ion-beam sputtered",
-            "ball milling",
-            "mechanochemically",
+            "pulsed-laser",
+            "quench-condensed",
+        )
+    ) or bool(re.search(r"\b(?:pe|lp|mo|aa|ap|hw)?cvd\b", combined)):
+        return "vapor_thin_film", SYNTHESIS_REGIME_LABELS["vapor_thin_film"]
+
+    if any(
+        kw in combined
+        for kw in (
+            "aerodynamic levitation",
+            "aerodynamically levitated",
+            "containerless",
+            "splat-quench",
+            "twin-roller",
+            "roller-quench",
         )
     ):
-        return "vapor_thin_film", "Vapor / Thin-Film / Solid-State"
+        return "rapid_quenched_ribbon", SYNTHESIS_REGIME_LABELS["rapid_quenched_ribbon"]
 
     if material_class == "Metallic Glass":
-        has_explicit_bmg = any(
-            bmg_kw in combined
-            for bmg_kw in (
-                "bmg",
-                "bulk",
-                "vitreloy",
-                "sam1651",
-                "casting diameter",
-                "critical cooling rate",
-                "fluxed",
-                "ingot",
-                "rod",
-                "cylinder",
+        src_ref_lower = source_reference.lower()
+        has_explicit_bmg = (
+            any(
+                bmg_kw in combined
+                for bmg_kw in (
+                    "bulk",
+                    "vitreloy",
+                    "sam1651",
+                    "casting diameter",
+                    "critical cooling rate",
+                    "cu-mold",
+                    "copper-mold",
+                    "fluxed",
+                    "cylinder",
+                )
             )
-        ) or bool(re.search(r"\b\d+(?:\.\d+)?\s*mm\b(?!\s*2)", combined))
+            or bool(re.search(r"\b(?:bmgs?|rods?|ingots?)\b", combined))
+            or bool(re.search(r"\b\d+(?:\.\d+)?\s*mm\b(?!\s*2)", combined))
+            or any(
+                ref_kw in src_ref_lower
+                for ref_kw in ("bulk metallic glass", "bulk glass", "bulk glassy")
+            )
+        )
         has_explicit_ribbon = any(
             rib_kw in combined
             for rib_kw in (
                 "ribbon",
                 "melt-spun",
                 "melt spun",
+                "melt spinning",
+                "melt-spinning",
+                "liquid-quenched",
+                "liquid quenching",
                 "splat",
-                "electroplat",
                 "rapidly solidified",
                 "metglas",
             )
         )
         if has_explicit_bmg and not has_explicit_ribbon:
-            return "bulk_melt_quenched", "Bulk Melt-Quenched Glass"
-        return "rapid_quenched_ribbon", "Rapid Ribbon / Splat / Levitation"
+            return "bulk_melt_quenched", SYNTHESIS_REGIME_LABELS["bulk_melt_quenched"]
+        return "rapid_quenched_ribbon", SYNTHESIS_REGIME_LABELS["rapid_quenched_ribbon"]
 
-    return "bulk_melt_quenched", "Bulk Melt-Quenched Glass"
+    return "bulk_melt_quenched", SYNTHESIS_REGIME_LABELS["bulk_melt_quenched"]
+
+
+def _parse_temp_kelvin(text: str, symbol_pattern: str) -> Optional[float]:
+    """Parse a characteristic temperature (in K or °C converted to K) from text."""
+    k_match = re.search(rf"\b{symbol_pattern}\s*[=~≈]\s*(\d+(?:\.\d+)?)\s*K\b", text)
+    if k_match:
+        return float(k_match.group(1))
+    c_match = re.search(rf"\b{symbol_pattern}\s*[=~≈]\s*(\d+(?:\.\d+)?)\s*°\s*C\b", text)
+    if c_match:
+        return round(float(c_match.group(1)) + 273.15, 2)
+    return None
+
+
+_RC_TOKEN_PATTERN = (
+    r"(?:\d+(?:\.\d+)?\s*[x×*]\s*)?10\^\s*[+-]?\d+(?:\.\d+)?"
+    r"|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
+)
+_RC_SINGLE_POW_RE = re.compile(
+    r"^(?:(?P<coeff>\d+(?:\.\d+)?)\s*[x×*]\s*)?10\^\s*(?P<exp>[+-]?\d+(?:\.\d+)?)$",
+    re.IGNORECASE,
+)
+_RC_SINGLE_FLOAT_RE = re.compile(r"^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$")
+_RC_RANGE_RE = re.compile(
+    rf"^\s*({_RC_TOKEN_PATTERN})\s*[-–—]\s*({_RC_TOKEN_PATTERN})\s*$",
+    re.IGNORECASE,
+)
+
+
+def _parse_single_cooling_rate(token: str) -> Optional[float]:
+    """Parse a single cooling rate literal (decimal, e-notation, 10^N, or A x 10^N)."""
+    t = token.strip()
+    if not t:
+        return None
+    m_pow = _RC_SINGLE_POW_RE.match(t)
+    if m_pow:
+        coeff = float(m_pow.group("coeff")) if m_pow.group("coeff") else 1.0
+        exp = float(m_pow.group("exp"))
+        val = coeff * (10.0 ** exp)
+        return val if val > 0 else None
+    if _RC_SINGLE_FLOAT_RE.match(t):
+        val = float(t)
+        return val if val > 0 else None
+    return None
+
+
+def _parse_cooling_rate_value(token: str) -> Optional[float]:
+    """Parse a cooling rate value or range ('low-high', geometric mean) in K/s."""
+    t = token.strip()
+    if not t:
+        return None
+    m_range = _RC_RANGE_RE.match(t)
+    if m_range:
+        v1 = _parse_single_cooling_rate(m_range.group(1))
+        v2 = _parse_single_cooling_rate(m_range.group(2))
+        if v1 and v2 and v1 > 0 and v2 > 0:
+            return math.sqrt(v1 * v2)
+        return None
+    return _parse_single_cooling_rate(t)
+
+
+def extract_gfa_metrics(
+    verification_method: str,
+    note: str,
+    synthesis_regime: str,
+    material_class: str,
+    raw_formula: str = "",
+) -> Dict[str, Any]:
+    """Extract glass transition (Tg), crystallization (Tx), Delta Tx, D_max, and log10(Rc) estimates."""
+    combined = f"{verification_method} {note}"
+    tg_K = _parse_temp_kelvin(combined, r"T_?g")
+    tx_K = _parse_temp_kelvin(combined, r"T_?x")
+
+    delta_tx_K: Optional[float] = None
+    dtx_match = re.search(
+        r"(?:Delta\s*T_?x|ΔT_?x)\s*[=~≈]\s*(\d+(?:\.\d+)?)\s*K\b", combined
+    )
+    if dtx_match:
+        delta_tx_K = float(dtx_match.group(1))
+    elif tg_K is not None and tx_K is not None and tx_K > tg_K:
+        delta_tx_K = round(tx_K - tg_K, 1)
+
+    d_mm: Optional[float] = None
+    if material_class == "Metallic Glass" and synthesis_regime == "bulk_melt_quenched":
+        diams = [
+            float(m.group(1))
+            for m in re.finditer(
+                r"(?:>\s*|≥\s*|~\s*)?(\d+(?:\.\d+)?)\s*mm\b(?!\s*2)", combined
+            )
+        ]
+        diams = [d for d in diams if 0.5 <= d <= 100.0]
+        if diams:
+            d_mm = max(diams)
+
+    rc_match = re.search(
+        rf"\b(?:critical cooling rate|R_?c)\b\s*(?:(?:of|to)\s*)?(?:<=|≥|>=|≤|[=~≈<>])?\s*((?:{_RC_TOKEN_PATTERN})(?:\s*[-–—]\s*(?:{_RC_TOKEN_PATTERN}))?)\s*K\s*/\s*s",
+        combined,
+        re.IGNORECASE,
+    )
+    rc_val = _parse_cooling_rate_value(rc_match.group(1)) if rc_match else None
+    log10_rc: Optional[float]
+    rc_is_direct_measurement: bool
+    rc_provenance: Optional[str]
+
+    if rc_val is not None and rc_val > 0:
+        log10_rc = round(math.log10(rc_val), 2)
+        rc_is_direct_measurement = True
+        rc_provenance = "measured"
+    else:
+        rc_is_direct_measurement = False
+        combined_lower = combined.lower()
+        if synthesis_regime == "bulk_melt_quenched":
+            if material_class in {"Oxide", "Chalcogenide", "Halide"}:
+                canonical_slow_formers = {
+                    "SiO2", "B2O3", "GeO2", "P2O5", "As2S3", "As2Se3", "GeSe2", "BeF2"
+                }
+                if raw_formula in canonical_slow_formers:
+                    log10_rc = -1.0
+                else:
+                    log10_rc = 0.5
+            elif material_class == "Metallic Glass":
+                if d_mm is not None:
+                    if d_mm >= 10.0:
+                        log10_rc = 0.3
+                    elif d_mm >= 5.0:
+                        log10_rc = 1.2
+                    else:
+                        log10_rc = 2.0
+                else:
+                    log10_rc = 2.0
+            else:
+                log10_rc = 1.0
+        elif synthesis_regime == "chemical_solid_state":
+            # Solid-state / chemical amorphization has no physical liquid-melt cooling rate Rc
+            log10_rc = None
+        elif synthesis_regime == "rapid_quenched_ribbon":
+            is_aerodynamic_levitation = (
+                material_class == "Oxide"
+                and (
+                    "levitat" in combined_lower
+                    or raw_formula in {"CaAl2O4", "Y3Al5O12", "MgSiO3", "BaB4O7", "BaTi2O5"}
+                )
+            )
+            if is_aerodynamic_levitation:
+                log10_rc = 2.5
+            else:
+                log10_rc = 5.5
+        elif synthesis_regime == "vapor_thin_film":
+            log10_rc = 9.5
+        else:
+            log10_rc = 1.0
+
+        rc_provenance = "regime_estimate" if log10_rc is not None else None
+
+    return {
+        "tg_K": tg_K,
+        "tx_K": tx_K,
+        "delta_tx_K": delta_tx_K,
+        "estimated_log10_rc_K_per_s": log10_rc,
+        "rc_is_direct_measurement": rc_is_direct_measurement,
+        "rc_provenance": rc_provenance,
+        "critical_casting_diameter_mm": d_mm,
+    }
 
 
 def canonical_stoichiometry_key(
@@ -428,6 +730,29 @@ def canonical_stoichiometry_key(
         atomic_fractions.keys(), key=lambda e: (IUPAC_ORDER_RANK.get(e, 99), e)
     )
     return tuple((el, round(atomic_fractions[el], 4)) for el in sorted_els)
+
+
+def _step2_worker_init() -> None:
+    """Pin single-thread BLAS/OMP and lower worker scheduling priority."""
+    for _blas_var in (
+        "OPENBLAS_NUM_THREADS",
+        "OMP_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "BLIS_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+    ):
+        os.environ[_blas_var] = "1"
+    try:
+        os.nice(15)
+    except OSError:
+        pass
+
+
+def _compute_struct_char_worker(kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    """Picklable ProcessPoolExecutor worker for system structural characterization."""
+    from src.structural_characterization_data import compute_system_structural_characterization
+
+    return compute_system_structural_characterization(**kwargs)
 
 
 def run_step2_normalization(
@@ -449,6 +774,7 @@ def run_step2_normalization(
             verified_dois_map = {}
 
     normalized_systems: List[Dict[str, Any]] = []
+    struct_char_jobs: List[Dict[str, Any]] = []
     filtered_organics: List[Dict[str, str]] = []
     seen_iupac_formulas: set[str] = set()
     seen_stoich_keys: set[Tuple[Tuple[str, float], ...]] = set()
@@ -493,7 +819,9 @@ def run_step2_normalization(
             )
             if tet_flag == 1:
                 tet_elements_in_system.append(el)
-            role = classify_element_role_in_material(el, mat_class, tet_flag == 1, coord_desc)
+            role = classify_element_role_in_material(
+                el, mat_class, tet_flag == 1, coord_desc, num_elements=len(sorted_els)
+            )
 
             element_entries.append(
                 {
@@ -516,21 +844,36 @@ def run_step2_normalization(
         authors_list = doi_meta.get("authors", [])
         abstract_snippet = oa_meta.get("abstract") or doi_meta.get("crossref_abstract") or ""
 
+        verif_method = rec["amorphous_verification_technique"]
+        conv_note = rec.get("crystalline_conversion_note", "")
+
         synth_regime, synth_label = classify_synthesis_regime(
             raw_formula=raw_formula,
             iupac_formula=iupac_formula,
             material_class=mat_class,
-            verification_method=rec["amorphous_verification_technique"],
-            note=rec.get("crystalline_conversion_note", ""),
+            verification_method=verif_method,
+            note=conv_note,
+            explicit_regime=rec.get("synthesis_regime", ""),
+            source_reference=rec.get("source_reference", ""),
         )
 
-        struct_char = compute_system_structural_characterization(
-            formula=iupac_formula,
-            raw_formula=raw_formula,
+        gfa_metrics = extract_gfa_metrics(
+            verification_method=verif_method,
+            note=conv_note,
+            synthesis_regime=synth_regime,
             material_class=mat_class,
-            atomic_fractions=atomic_fractions,
-            coord_map=coord_map,
-            verification_method=rec["amorphous_verification_technique"],
+            raw_formula=raw_formula,
+        )
+
+        struct_char_jobs.append(
+            {
+                "formula": iupac_formula,
+                "raw_formula": raw_formula,
+                "material_class": mat_class,
+                "atomic_fractions": atomic_fractions,
+                "coord_map": coord_map,
+                "verification_method": verif_method,
+            }
         )
 
         normalized_systems.append(
@@ -540,7 +883,7 @@ def run_step2_normalization(
                 "material_class": mat_class,
                 "synthesis_regime": synth_regime,
                 "synthesis_regime_label": synth_label,
-                "verification_method": rec["amorphous_verification_technique"],
+                "verification_method": verif_method,
                 "reference_doi": doi_str,
                 "source_reference": rec.get("source_reference", ""),
                 "paper_title": paper_title,
@@ -551,16 +894,58 @@ def run_step2_normalization(
                 "abstract_snippet": abstract_snippet[:500] if abstract_snippet else "",
                 "system_tetrahedral_flag": system_tet_flag,
                 "tetrahedral_former_elements": tet_elements_in_system,
-                "crystalline_conversion_note": rec.get("crystalline_conversion_note", ""),
-                "structural_characterization": struct_char,
+                "crystalline_conversion_note": conv_note,
+                "tg_K": gfa_metrics["tg_K"],
+                "tx_K": gfa_metrics["tx_K"],
+                "delta_tx_K": gfa_metrics["delta_tx_K"],
+                "estimated_log10_rc_K_per_s": gfa_metrics["estimated_log10_rc_K_per_s"],
+                "rc_is_direct_measurement": gfa_metrics["rc_is_direct_measurement"],
+                "rc_provenance": gfa_metrics["rc_provenance"],
+                "critical_casting_diameter_mm": gfa_metrics["critical_casting_diameter_mm"],
+                "foundational_theory_doi": rec.get("foundational_theory_doi", ""),
+                "foundational_theory_reference": rec.get("foundational_theory_reference", ""),
+                "structural_characterization": None,
                 "elements": element_entries,
             }
         )
+
+    if len(struct_char_jobs) > 4:
+        n_workers = max(1, (os.cpu_count() or 2) // 2)
+        indexed_jobs = list(enumerate(struct_char_jobs))
+        indexed_jobs.sort(
+            key=lambda item: (
+                -len(item[1]["atomic_fractions"]),
+                0 if item[1]["material_class"] == "Metallic Glass" else 1,
+                item[1]["formula"],
+            )
+        )
+        struct_char_results = [None] * len(struct_char_jobs)
+        with ProcessPoolExecutor(max_workers=n_workers, initializer=_step2_worker_init) as pool:
+            ordered_results = pool.map(
+                _compute_struct_char_worker,
+                [job for _, job in indexed_jobs],
+                chunksize=1,
+            )
+            for (orig_idx, _), res in zip(indexed_jobs, ordered_results):
+                struct_char_results[orig_idx] = res
+    else:
+        struct_char_results = [
+            compute_system_structural_characterization(**job) for job in struct_char_jobs
+        ]
+
+    for entry, struct_char in zip(normalized_systems, struct_char_results):
+        entry["structural_characterization"] = struct_char
 
     regime_counts: Dict[str, int] = {
         "bulk_melt_quenched": sum(1 for s in normalized_systems if s["synthesis_regime"] == "bulk_melt_quenched"),
         "rapid_quenched_ribbon": sum(1 for s in normalized_systems if s["synthesis_regime"] == "rapid_quenched_ribbon"),
         "vapor_thin_film": sum(1 for s in normalized_systems if s["synthesis_regime"] == "vapor_thin_film"),
+        "chemical_solid_state": sum(1 for s in normalized_systems if s["synthesis_regime"] == "chemical_solid_state"),
+    }
+
+    material_class_counts: Dict[str, int] = {
+        cls_name: sum(1 for s in normalized_systems if s["material_class"] == cls_name)
+        for cls_name in ("Oxide", "Chalcogenide", "Metallic Glass", "Covalent Network", "Halide")
     }
 
     output_payload = {
@@ -574,6 +959,7 @@ def run_step2_normalization(
                 1 for s in normalized_systems if s["system_tetrahedral_flag"] == 1
             ),
             "synthesis_regime_counts": regime_counts,
+            "material_class_counts": material_class_counts,
             "unique_elements_count": len(
                 {
                     el["element_symbol"]

@@ -39,7 +39,9 @@ VALID_ELEMENTS = {
     "Pm", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb",
     "Lu", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg",
     "Tl", "Pb", "Bi", "Po", "At", "Rn", "Fr", "Ra", "Ac", "Th",
-    "Pa", "U",
+    "Pa", "U", "Np", "Pu", "Am", "Cm", "Bk", "Cf", "Es", "Fm",
+    "Md", "No", "Lr", "Rf", "Db", "Sg", "Bh", "Hs", "Mt", "Ds",
+    "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og",
 }
 
 
@@ -141,12 +143,40 @@ def query_live_literature_apis(timeout_sec: float = 4.0) -> Dict[str, Any]:
 
 
 def verify_experimental_signature(verification_text: str) -> bool:
-    """Confirm record explicitly cites diffuse XRD halo, TEM SAED, or DSC Tg."""
+    """Confirm record cites diffraction/scattering disorder, Tg calorimetry, or structural spectroscopy with an explicit amorphous/glassy indicator."""
     text_lower = verification_text.lower()
-    has_xrd = "xrd" in text_lower or "diffraction" in text_lower or "halo" in text_lower
-    has_saed = "saed" in text_lower or "tem" in text_lower or "electron diffraction" in text_lower
-    has_dsc_tg = "dsc" in text_lower or "tg" in text_lower or "calorimetr" in text_lower
-    return has_xrd or has_saed or has_dsc_tg
+    has_diffraction_or_scattering = bool(
+        re.search(r"\b(?:xrd|saed|pdf|rdf)\b", text_lower)
+    ) or any(
+        kw in text_lower
+        for kw in ("diffraction", "halo", "scattering", "pair distribution")
+    )
+
+    has_calorimetry_or_tg = bool(
+        re.search(r"\b(?:m?dsc|dta|t_?g)\b", text_lower)
+    ) or any(
+        kw in text_lower
+        for kw in ("glass transition", "calorimetr", "dilatometr")
+    )
+
+    has_local_spectroscopy = bool(
+        re.search(r"\b(?:nmr|exafs|xanes|xafs|ftir|ft-ir)\b", text_lower)
+    ) or any(
+        kw in text_lower
+        for kw in ("mossbauer", "mössbauer", "raman", "tunneling", "fluorescence")
+    )
+    has_amorphous_indicator = bool(
+        re.search(r"\b(?:hrtem|tem)\b", text_lower)
+    ) or any(
+        kw in text_lower
+        for kw in ("amorphous", "glass", "vitreous", "non-crystalline", "quench")
+    )
+
+    return (
+        has_diffraction_or_scattering
+        or has_calorimetry_or_tg
+        or (has_local_spectroscopy and has_amorphous_indicator)
+    )
 
 
 def build_raw_amorphous_dataset(
@@ -187,7 +217,8 @@ def build_raw_amorphous_dataset(
             source_ref,
             coord_dict,
             conversion_note,
-        ) = entry
+        ) = entry[:7]
+        extra_meta = entry[7] if len(entry) > 7 and isinstance(entry[7], dict) else {}
 
         if formula in seen_formulas:
             continue
@@ -201,19 +232,26 @@ def build_raw_amorphous_dataset(
         if is_reg_verified:
             registry_verified_count += 1
 
-        records.append(
-            {
-                "chemical_formula": formula,
-                "constituents": constituents,
-                "material_class": mat_class,
-                "amorphous_verification_technique": verification_method,
-                "doi": doi,
-                "source_reference": source_ref,
-                "reported_coordination": coord_dict,
-                "crystalline_conversion_note": conversion_note,
-                "doi_registry_verified": is_reg_verified,
-            }
-        )
+        record: Dict[str, Any] = {
+            "chemical_formula": formula,
+            "constituents": constituents,
+            "material_class": mat_class,
+            "amorphous_verification_technique": verification_method,
+            "doi": doi,
+            "source_reference": source_ref,
+            "reported_coordination": coord_dict,
+            "crystalline_conversion_note": conversion_note,
+            "doi_registry_verified": is_reg_verified,
+            "synthesis_regime": extra_meta.get("synthesis_regime", ""),
+            "foundational_theory_doi": extra_meta.get("foundational_theory_doi", ""),
+            "foundational_theory_reference": extra_meta.get("foundational_theory_reference", ""),
+        }
+        ft_doi = extra_meta.get("foundational_theory_doi", "")
+        if ft_doi:
+            ft_entry = verified_dois.get(ft_doi.lower().strip(), {})
+            if ft_entry.get("title"):
+                record["foundational_theory_title"] = ft_entry["title"]
+        records.append(record)
 
     api_status["verified_doi_registry_path"] = "data/verified_doi_registry.json"
     api_status["registry_verified_records"] = registry_verified_count
@@ -224,7 +262,14 @@ def build_raw_amorphous_dataset(
             "step": "Step 1: Literature and Database Retrieval",
             "total_records": len(records),
             "verification_criteria": "Diffuse XRD halos, TEM SAED diffuse rings, or DSC glass transition (Tg) signatures + Crossref/OpenAlex DOI Registry Audit",
-            "queried_classes": ["Oxide", "Chalcogenide", "Metallic Glass", "Covalent Network", "Organic Glass (Negative Control)"],
+            "queried_classes": [
+                "Oxide",
+                "Chalcogenide",
+                "Metallic Glass",
+                "Covalent Network",
+                "Halide",
+                "Organic Glass (Negative Control)",
+            ],
             "api_retrieval_status": api_status,
         },
         "records": records,

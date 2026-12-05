@@ -57,7 +57,7 @@ ELEMENT_STRUCTURAL_CATEGORY: Dict[str, Tuple[str, str]] = {
     ),
     "Ga": (
         "Intermediate (Conditional Tetrahedral Former)",
-        "Tetrahedral former in aluminate/gallate/chalcogenide/nitride glasses (GaO4, GaS4, GaSe4, GaN4, GaAs4)",
+        "Tetrahedral former in aluminate/gallate/chalcogenide/nitride glasses (GaO4, GaS4, GaSe4, GaN4, GaAs4) and vapor-quenched amorphous superconductor (a-Ga, Tc = 8.4 K)",
     ),
     "Be": (
         "Intermediate (Conditional Tetrahedral Former)",
@@ -97,27 +97,27 @@ ELEMENT_STRUCTURAL_CATEGORY: Dict[str, Tuple[str, str]] = {
     ),
     "Bi": (
         "Intermediate",
-        "Heavy-metal oxide conditional network former/intermediate (distorted BiO6/BiO3 polyhedra with 6s2 lone pair)",
+        "Heavy-metal oxide/chalcogenide conditional network intermediate (distorted BiO6/BiO3 polyhedra with 6s2 lone pair) and vapor-quenched amorphous superconductor (a-Bi, Tc = 6.1 K)",
     ),
     "Pb": (
         "Intermediate",
         "Amphoteric oxide intermediate (covalent PbO4/PbO3 pyramids at high PbO; modifier at low PbO)",
     ),
     "Fe": (
-        "Intermediate",
-        "Oxide intermediate (FeO4/FeO6 in iron phosphate glasses) and primary ferromagnetic metallic glass host matrix",
+        "Intermediate (Metallic Glass Host)",
+        "Primary ferromagnetic metallic glass host matrix (Fe-B, Fe-Si-B, Fe-Zr-B) and minority oxide intermediate (FeO4/FeO6 in iron phosphate glasses)",
     ),
     "Zr": (
-        "Intermediate",
-        "Heavy-metal fluoride network former (ZrF7/ZrF8 in ZBLAN), high-field oxide intermediate, and primary BMG host matrix",
+        "Intermediate (Metallic Glass Host)",
+        "Primary bulk metallic glass host matrix (Vitreloy, Zr-Cu-Ni-Al) and minority heavy-metal fluoride/oxide intermediate (ZrF7/ZrF8 in ZBLAN, ZrO6)",
     ),
     "Hf": (
         "Intermediate",
         "High-k silicate glass intermediate (HfO6-SiO4) and refractory bulk metallic glass host",
     ),
     "Nb": (
-        "Intermediate",
-        "Octahedral oxide cross-linker (NbO6) and large early-TM topological stabilizer in Fe/Ni/Zr metallic glasses",
+        "Intermediate (Metallic Cluster Former)",
+        "Large early-TM topological cluster stabilizer in Fe/Ni/Zr metallic glasses and minority octahedral oxide cross-linker (NbO6)",
     ),
     "Ta": (
         "Intermediate",
@@ -150,6 +150,10 @@ ELEMENT_STRUCTURAL_CATEGORY: Dict[str, Tuple[str, str]] = {
     "Th": (
         "Intermediate",
         "High-field-strength primordial actinide fluoride network former/intermediate (ThF8/ThF9 antiprisms in BaF2-YbF3-ThF4 infrared glass)",
+    ),
+    "Hg": (
+        "Intermediate",
+        "Chalcogenide conditional network intermediate forming linear HgS2 and tetrahedral HgS4 units in mercury thiogermanate glasses (HgS-GeS2)",
     ),
     # Bridging Anions / Chalcogen & Pnictogen Host Ligands
     "O": (
@@ -186,7 +190,7 @@ ELEMENT_STRUCTURAL_CATEGORY: Dict[str, Tuple[str, str]] = {
     ),
     "H": (
         "Modifier",
-        "Monovalent dangling-bond terminator (Si-H) reducing topological overconstraint in a-Si:H",
+        "Monovalent dangling-bond terminator (Si-H in a-Si:H) and hydrogen-bond bridge in tetrahedral amorphous solid water (a-H2O)",
     ),
     # Classic Network Modifiers (Alkali, Alkaline-Earth, Rare-Earth, Actinide, Noble Ion Conductors)
     "Li": ("Modifier", "High-field-strength alkali modifier and fast-ion conductor in oxide and sulfide glasses"),
@@ -224,7 +228,10 @@ ELEMENT_STRUCTURAL_CATEGORY: Dict[str, Tuple[str, str]] = {
     "Au": ("Intermediate (Metallic Glass Host)", "First metallic glass matrix (Au75Si25) and 18k bulk metallic glass former with Si"),
     "Cr": ("Intermediate (Metallic Passivator)", "Corrosion-resistant transition metal substituent in Fe- and Mo-based metallic glasses"),
     "Mn": ("Intermediate (Metallic Glass Host)", "Transition metal host in Mn-Al-Ni and Mn-P-C metallic glasses"),
-    "Ru": ("Intermediate (Metallic Glass Host)", "Refractory platinum-group glass former in Ru-P and W-Ru-B"),
+    "Ru": (
+        "Intermediate (Metallic Glass Host)",
+        "Refractory platinum-group glass former in CVD Ru75B25 films and W-Ru-B",
+    ),
     "Rh": ("Intermediate (Metallic Glass Host)", "Platinum-group metal-metalloid glass former in Rh75Si25"),
     "Re": ("Intermediate (Metallic Glass Host)", "5d refractory amorphous superconductor former in Re-Ta"),
     "Ir": ("Intermediate (Metallic Glass Host)", "Ultra-high-Tx refractory metallic glass former in Ir45Ta55"),
@@ -309,35 +316,46 @@ def derive_structural_category_from_metrics(
             f"Charge-compensated / covalent conditional tetrahedral network former ({tet_cnt} verified CN=4 occurrences across {non_mg_cnt} non-MG systems)",
         )
 
-    # 4. Non-Tetrahedral Oxide / Chalcogenide / Halide Intermediates:
-    # High-field-strength or lone-pair cations forming octahedral (CN=6), pyramidal (CN=3-4), or fluorozirconate/fluorothorate (CN=7-9) polyhedra
+    # 4. Metallic Glass Cluster / Host Intermediates (including BMG-dominant early/late TMs):
+    # Transition/noble metals stabilizing dense polytetrahedral / icosahedral Miracle-Senkov-Egami packing
     interm_roles = role_counts.get("Network Intermediate", 0)
+    mg_cluster_roles = role_counts.get("Metallic Glass Matrix / Cluster Former", 0)
+    mod_roles = (
+        role_counts.get("Network Modifier / Charge Compensator", 0)
+        + role_counts.get("BMG Large-Atom Host / Topological Cage", 0)
+    )
+    if mg_cluster_roles > mod_roles and (
+        interm_roles == 0
+        or (mg_cluster_roles / (mg_cluster_roles + interm_roles)) >= 0.70
+    ):
+        mg_subcat = (
+            "Intermediate (Metallic Glass Host)"
+            if multi_mean_frac >= 0.45
+            else "Intermediate (Metallic Cluster Former)"
+        )
+        minority_note = (
+            f" alongside minority oxide/halide polyhedral occurrences ({interm_roles} systems)"
+            if interm_roles > 0
+            else ""
+        )
+        return (
+            mg_subcat,
+            f"Miracle–Senkov polytetrahedral/icosahedral metallic glass former ({mg_cluster_roles} BMG/amorphous alloy systems{minority_note}; multicomponent mean atomic fraction = {multi_mean_frac:.3f})",
+        )
+
+    # 5. Non-Tetrahedral Oxide / Chalcogenide / Halide Intermediates:
+    # High-field-strength or lone-pair cations forming octahedral (CN=6), pyramidal (CN=3-4), or fluorozirconate/fluorothorate (CN=7-9) polyhedra
     if interm_roles > 0:
         return (
             "Intermediate",
             f"Non-tetrahedral polyhedral/lone-pair network intermediate (CN=3, 5, 6–9 coordination across {interm_roles} oxide/chalcogenide/halide systems)",
         )
 
-    # 5. Metallic Glass Cluster / Host Intermediates:
-    # Transition/noble metals stabilizing dense polytetrahedral / icosahedral Miracle-Senkov-Egami packing
-    mg_cluster_roles = role_counts.get("Metallic Glass Matrix / Cluster Former", 0)
-    mod_roles = role_counts.get("Network Modifier / Charge Compensator", 0)
-    if mg_cluster_roles > mod_roles:
-        mg_subcat = (
-            "Intermediate (Metallic Glass Host)"
-            if multi_mean_frac >= 0.45
-            else "Intermediate (Metallic Cluster Former)"
-        )
-        return (
-            mg_subcat,
-            f"Miracle–Senkov polytetrahedral/icosahedral metallic glass former ({mg_cluster_roles} BMG/amorphous alloy systems; multicomponent mean atomic fraction = {multi_mean_frac:.3f})",
-        )
-
     # 6. Network Modifiers / Charge Compensators / Terminators:
     # Electropositive cations or monovalent terminators occupying high-CN interstitial cavities or creating non-bridging anions
     return (
         "Modifier",
-        f"Ionic network modifier / charge-compensating cavity cation or dangling-bond terminator ({mod_roles} verified modifier occurrences)",
+        f"Ionic network modifier / charge-compensating cavity cation, BMG large-atom topological cage, or dangling-bond terminator ({mod_roles} verified modifier/cage occurrences)",
     )
 
 
@@ -382,7 +400,7 @@ def run_step4_analysis(db_path: Path, output_path: Path) -> Dict[str, Any]:
                 ROUND(
                     COALESCE(
                         AVG(CASE WHEN ms.n_elements >= 2 THEN me.atomic_fraction END),
-                        AVG(me.atomic_fraction) * 0.5
+                        AVG(me.atomic_fraction)
                     ),
                     6
                 ) AS multicomponent_mean_atomic_fraction,
@@ -441,6 +459,22 @@ def run_step4_analysis(db_path: Path, output_path: Path) -> Dict[str, Any]:
         el_role_counts: Dict[str, Dict[str, int]] = {}
         for r in cur.fetchall():
             el_role_counts.setdefault(r["element_symbol"], {})[r["element_role"]] = int(r["cnt"])
+
+        # Majority-solvent (>= 50 at.%) BMG cage host occurrences per element
+        cur.execute(
+            """
+            SELECT me.element_symbol, COUNT(*) AS cnt
+            FROM material_elements me
+            JOIN materials m ON m.id = me.material_id
+            WHERE m.class = 'Metallic Glass'
+              AND me.element_role = 'BMG Large-Atom Host / Topological Cage'
+              AND me.atomic_fraction >= 0.50
+            GROUP BY me.element_symbol
+            """
+        )
+        el_bmg_solvent_counts: Dict[str, int] = {
+            r["element_symbol"]: int(r["cnt"]) for r in cur.fetchall()
+        }
 
         # 2. Co-occurrence matrix via SQL self-join
         cur.execute(
@@ -523,12 +557,14 @@ def run_step4_analysis(db_path: Path, output_path: Path) -> Dict[str, Any]:
                 return f"Aluminosilicate / SiAlON Tetrahedral Co-Network ({cls_summary})"
             if pair_set == {"Si", "B"}:
                 return f"Borosilicate Co-Network & Fe-Si-B Metalloid Pair ({cls_summary})"
-            if pair_set <= {"Ge", "As", "Se", "S", "Te", "Sb", "Ga", "P", "Li", "Na", "Ag", "I"} and p_classes.get("Chalcogenide", 0) >= sum(p_classes.values()) * 0.5:
+            if pair_set <= {"Ge", "As", "Se", "S", "Te", "Sb", "Ga", "P", "Li", "Na", "Ag", "I", "Hg"} and p_classes.get("Chalcogenide", 0) >= sum(p_classes.values()) * 0.5:
                 return f"Chalcogenide Covalent / Superionic Network Pair ({cls_summary})"
             if p_classes.get("Metallic Glass", 0) >= sum(p_classes.values()) * 0.6:
                 if pair_set & {"B", "P", "Si", "C"}:
                     return f"Metal–Metalloid Trigonal-Prism BMG Pair ({cls_summary})"
                 return f"Bulk Metallic Glass Icosahedral/Polytetrahedral Pair ({cls_summary})"
+            if p_classes.get("Halide", 0) >= sum(p_classes.values()) * 0.5:
+                return f"Halide Tetrahedral / Heavy-Metal Fluoride Network Pair ({cls_summary})"
             return f"Multi-Class Inorganic Glass Pair ({cls_summary})"
 
         # 3. Correlation & Mutual Information Metrics
@@ -654,28 +690,42 @@ def run_step4_analysis(db_path: Path, output_path: Path) -> Dict[str, Any]:
 
             # Composite Amorphous Induction Score (0 - 100 scale):
             # - 30% normalized log-occurrence frequency (universal presence across systems)
-            # - 25% partner diversity Shannon entropy (ability to vitrify diverse partner elements)
-            # - 20% tetrahedral coordination propensity (directional covalent network formation)
-            # - 15% multi-component mean atomic fraction (capacity to serve as host backbone vs minor
-            #       dopant without single-element x=1.0 film bias)
-            # - 10% multi-class versatility (spanning Oxide, Chalcogenide, Metallic, Covalent classes)
-            freq_norm = math.log1p(r["occurrence_count"]) / math.log1p(
+            # - 25% sample-confidence-weighted partner diversity Shannon entropy (kappa_i * H_norm)
+            # - 20% sample-confidence-weighted backbone/cluster role propensity (kappa_i * B_i,
+            #       with 0.25 partial host credit per majority-solvent >= 50 at.% BMG cage)
+            # - 15% sample-confidence-weighted multi-component mean atomic fraction (host capacity
+            #       without single-element x=1.0 film bias or small-N variance)
+            # - 10% multi-class versatility (spanning Oxide, Chalcogenide, Metallic, Covalent, Halide)
+            occ = int(r["occurrence_count"])
+            kappa = occ / (occ + 3.0)
+            non_backbone_cnt = (
+                int(role_bd.get("Network Modifier / Charge Compensator", 0))
+                + int(role_bd.get("BMG Large-Atom Host / Topological Cage", 0))
+            )
+            bmg_solvent_cnt = el_bmg_solvent_counts.get(el, 0)
+            backbone_cnt = (
+                0.0
+                if el in {"H", "I"}
+                else max(0.0, float(occ - non_backbone_cnt) + 0.25 * float(bmg_solvent_cnt))
+            )
+            backbone_role_ratio = min(1.0, backbone_cnt / occ) if occ > 0 else 0.0
+
+            freq_norm = math.log1p(occ) / math.log1p(
                 max(1, element_rows[0]["occurrence_count"])
             )
             entropy_norm = min(1.0, entropy / max_entropy)
-            tet_norm = float(r["tetrahedral_ratio"])
             frac_norm = min(
                 1.0, float(r["multicomponent_mean_atomic_fraction"]) / 0.50
             )
-            class_norm = min(1.0, float(r["classes_spanned"]) / 4.0)
+            class_norm = min(1.0, float(r["classes_spanned"]) / 5.0)
 
             induction_score = round(
                 100.0
                 * (
                     0.30 * freq_norm
-                    + 0.25 * entropy_norm
-                    + 0.20 * tet_norm
-                    + 0.15 * frac_norm
+                    + 0.25 * (kappa * entropy_norm)
+                    + 0.20 * (kappa * backbone_role_ratio)
+                    + 0.15 * (kappa * frac_norm)
                     + 0.10 * class_norm
                 ),
                 2,
@@ -690,6 +740,9 @@ def run_step4_analysis(db_path: Path, output_path: Path) -> Dict[str, Any]:
                 "non_metallic_occurrences": non_mg_cnt,
                 "metallic_glass_occurrences": mg_cnt,
                 "non_metallic_tetrahedral_ratio": non_mg_tet_ratio,
+                "backbone_role_count": round(backbone_cnt, 2),
+                "backbone_role_ratio": round(backbone_role_ratio, 6),
+                "sample_confidence_kappa": round(kappa, 6),
                 "unique_partner_elements": len(partners),
                 "partner_diversity_entropy_bits": round(entropy, 4),
                 "tetrahedral_system_pearson_phi": round(tet_phi, 4),
@@ -717,7 +770,7 @@ def run_step4_analysis(db_path: Path, output_path: Path) -> Dict[str, Any]:
         for rank_idx, item in enumerate(ranked_by_induction, start=1):
             item["induction_rank"] = rank_idx
 
-        # 4. Complete, Mutually Exclusive Partition Across All Active Elements (N = 77)
+        # 4. Complete, Mutually Exclusive Partition Across All Active Elements (N = 78)
         primary_tet_analysis = [
             e
             for e in enriched_elements
